@@ -1,0 +1,61 @@
+[
+  {
+    "content": [
+      {
+        "type": "tool_call",
+        "id": "turn1-invalid",
+        "name": "apply_operations",
+        "arguments": {
+          "operations": [
+            {
+              "action": "update",
+              "entity_type": "door",
+              "entity": {
+                "id": "door_entrance",
+                "wall_id": "wall_s",
+                "offset_mm": 11700,
+                "width_mm": 1000,
+                "swing": "left_in"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "finish_reason": "tool_calls"
+  },
+  {
+    "content": [
+      {
+        "type": "tool_call",
+        "id": "turn2-corrected",
+        "name": "apply_operations",
+        "arguments": {
+          "operations": [
+            {
+              "action": "update",
+              "entity_type": "door",
+              "entity": {
+                "id": "door_entrance",
+                "wall_id": "wall_s",
+                "offset_mm": 4000,
+                "width_mm": 1000,
+                "swing": "left_in"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "finish_reason": "tool_calls"
+  },
+  {
+    "content": [
+      {
+        "type": "text",
+        "text": "The deterministic validator accepted the entrance edit."
+      }
+    ],
+    "finish_reason": "stop"
+  }
+]

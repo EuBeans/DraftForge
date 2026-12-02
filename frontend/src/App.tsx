@@ -1,0 +1,1838 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  Checkbox,
+  Flex,
+  Heading,
+  IconButton,
+  Select,
+  Text,
+  TextArea,
+  TextField,
+  Theme,
+  Tooltip,
+} from '@radix-ui/themes'
+import {
+  CheckCircledIcon,
+  Cross2Icon,
+  CrossCircledIcon,
+  CursorArrowIcon,
+  DownloadIcon,
+  ExclamationTriangleIcon,
+  GlobeIcon,
+  InfoCircledIcon,
+  LockClosedIcon,
+  MinusIcon,
+  Pencil1Icon,
+  PlusIcon,
+  ReloadIcon,
+} from '@radix-ui/react-icons'
+import {
+  acceptPlanDraft,
+  answerPlanDraft,
+  applyManualEdit,
+  createPlanDraft,
+  createProject as createProjectRequest,
+  discardPlanDraft,
+  exportUrl,
+  generate,
+  getProject,
+  getPlanDraft,
+  getRevisionState,
+  getRun,
+  getSelectionMap,
+  listProjects,
+  listProviders,
+  listRevisions,
+  planDraftPreviewUrl,
+  readJsonFile,
+  restoreRevision,
+} from './api/client'
+import type {
+  AgentRun,
+  ManualOperation,
+  PlanDraft,
+  ProjectDetail,
+  ProjectMessage,
+  ProjectSummary,
+  ProviderProfile,
+  Revision,
+  SelectableEntity,
+  SelectionMap,
+  RevisionState,
+} from './api/types'
+import { DrawingPreview } from './components/DrawingPreview'
+import { ThemeMenu } from './components/ThemeMenu'
+import {
+  MAX_REFERENCES,
+  referenceLabel,
+  splitReferencedMessage,
+  toReference,
+  type EntityReference,
+} from './references'
+import { useAppearance } from './theme/useAppearance'
+import './App.css'
+
+const isRunningStatus = (status: string) => status === 'queued' || status === 'running'
+
+type BadgeColor = 'gray' | 'indigo' | 'grass' | 'red' | 'amber'
+
+const STATUS_COLORS: Record<string, BadgeColor> = {
+  queued: 'indigo',
+  running: 'indigo',
+  succeeded: 'grass',
+  failed: 'red',
+  needs_clarification: 'amber',
+  interrupted: 'gray',
+}
+
+function messageFromError(error: unknown): string {
+  return error instanceof Error ? error.message : 'An unexpected error occurred.'
+}
+
+function statusLabel(status: string): string {
+  return status.replaceAll('_', ' ')
+}
+
+function revisionLabel(revision: Revision, index: number, activeRevisionId: string | null) {
+  const active = revision.id === activeRevisionId ? ' — active' : ''
+  return `Revision ${String(index + 1).padStart(2, '0')}${active}`
+}
+
+function SetupForm({
+  canCancel,
+  isSubmitting,
+  providers,
+  onCancel,
+  onCreate,
+  onCreateDraft,
+}: {
+  canCancel: boolean
+  isSubmitting: boolean
+  providers: ProviderProfile[]
+  onCancel: () => void
+  onCreate: (data: {
+    name: string
+    drawingFile: File | null
+    requirementsFile: File | null
+    authorizeCloud: boolean
+  }) => void
+  onCreateDraft: (data: {
+    name: string
+    brief: string
+    providerId: ProviderProfile['provider_id']
+    authorizeCloud: boolean
+  }) => void
+}) {
+  const [mode, setMode] = useState<'brief' | 'files'>('brief')
+  const [name, setName] = useState('')
+  const [brief, setBrief] = useState('')
+  const [drawingFile, setDrawingFile] = useState<File | null>(null)
+  const [requirementsFile, setRequirementsFile] = useState<File | null>(null)
+  const [authorizeCloud, setAuthorizeCloud] = useState(false)
+  const [providerId, setProviderId] = useState('')
+  const permittedProviders = providers.filter(
+    (provider) => authorizeCloud || provider.deployment_class !== 'cloud',
+  )
+  const selectedProvider =
+    permittedProviders.find((provider) => provider.provider_id === providerId) ?? permittedProviders[0]
+
+  function setDrawing(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0] ?? null
+    setDrawingFile(file)
+    if (file && !name.trim()) {
+      setName(file.name.replace(/\.json$/i, '').replaceAll('-', ' '))
+    }
+  }
+
+  function submitFiles(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    onCreate({ name, drawingFile, requirementsFile, authorizeCloud })
+  }
+
+  function submitBrief(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedProvider) return
+    onCreateDraft({ name, brief, providerId: selectedProvider.provider_id, authorizeCloud })
+  }
+
+  return (
+    <div className="setup-inline">
+      <Card size="3" className="setup-card" aria-labelledby="setup-title" asChild>
+        <section>
+          <Flex justify="between" align="start" gap="3">
+            <Heading as="h2" size="5" id="setup-title">
+              New building plan
+            </Heading>
+            {canCancel && (
+              <IconButton variant="ghost" color="gray" type="button" onClick={onCancel} aria-label="Close">
+                <Cross2Icon />
+              </IconButton>
+            )}
+          </Flex>
+          <Text as="p" size="2" color="gray" className="setup-intro">
+            Create a floor plan for a home, office, shop or other building space, or import an existing drawing.
+          </Text>
+          <Flex gap="2" className="setup-modes">
+            <Button
+              type="button"
+              size="2"
+              variant={mode === 'brief' ? 'soft' : 'ghost'}
+              aria-pressed={mode === 'brief'}
+              onClick={() => setMode('brief')}
+            >
+              Describe a plan
+            </Button>
+            <Button
+              type="button"
+              size="2"
+              variant={mode === 'files' ? 'soft' : 'ghost'}
+              aria-pressed={mode === 'files'}
+              onClick={() => setMode('files')}
+            >
+              Import JSON
+            </Button>
+          </Flex>
+          <form className="setup-form" onSubmit={mode === 'brief' ? submitBrief : submitFiles}>
+            <Text as="label" size="2" weight="medium" htmlFor="project-name">
+              Plan name
+            </Text>
+            <TextField.Root
+              id="project-name"
+              name="project-name"
+              size="3"
+              autoFocus={canCancel}
+              value={name}
+              onChange={(event) => setName(event.currentTarget.value)}
+              maxLength={120}
+              required
+              placeholder="Apartment layout"
+            />
+
+            {mode === 'brief' ? (
+              <>
+                <Text as="label" size="2" weight="medium" htmlFor="plan-brief">
+                  Describe the space and what it needs
+                </Text>
+                <TextArea
+                  id="plan-brief"
+                  aria-label="Describe the building plan"
+                  value={brief}
+                  onChange={(event) => setBrief(event.currentTarget.value)}
+                  rows={5}
+                  maxLength={4000}
+                  placeholder="For example: a two-bedroom apartment with an open kitchen and living area. Ask me if you need exact dimensions."
+                  required
+                />
+                {permittedProviders.length > 0 ? (
+                  <>
+                    <Text as="label" size="2" weight="medium" htmlFor="draft-provider">
+                      Configured provider
+                    </Text>
+                    <Select.Root value={selectedProvider?.provider_id ?? ''} onValueChange={setProviderId}>
+                      <Select.Trigger id="draft-provider" aria-label="Plan provider" />
+                      <Select.Content position="popper" sideOffset={6}>
+                        {permittedProviders.map((provider) => (
+                          <Select.Item value={provider.provider_id} key={provider.provider_id}>
+                            {provider.provider_id} · {provider.model_id}
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select.Root>
+                  </>
+                ) : (
+                  <Callout.Root size="1" color="amber" variant="surface">
+                    <Callout.Icon><InfoCircledIcon /></Callout.Icon>
+                    <Callout.Text>
+                      No provider is configured. You can still import a drawing; plan generation requires a configured provider.
+                    </Callout.Text>
+                  </Callout.Root>
+                )}
+              </>
+            ) : (
+              <>
+                <FilePicker
+                  id="drawing-file"
+                  label="Drawing JSON"
+                  file={drawingFile}
+                  placeholder="Choose drawing file"
+                  onChange={setDrawing}
+                />
+                <FilePicker
+                  id="requirements-file"
+                  label="Requirements JSON"
+                  file={requirementsFile}
+                  placeholder="Choose requirements file"
+                  onChange={(event) => setRequirementsFile(event.currentTarget.files?.[0] ?? null)}
+                />
+              </>
+            )}
+
+            <Card variant="surface" className="policy-choice">
+              <Text as="label" size="2" weight="medium">
+                <Flex gap="2" align="start">
+                  <Checkbox
+                    name="authorize-cloud"
+                    checked={authorizeCloud}
+                    onCheckedChange={(checked) => setAuthorizeCloud(checked === true)}
+                  />
+                  I explicitly authorize cloud inference for this project
+                </Flex>
+              </Text>
+              <Text as="p" size="1" color={authorizeCloud ? 'amber' : 'gray'}>
+                {authorizeCloud
+                  ? 'Prompts and drawing data may be sent to the configured cloud provider.'
+                  : 'Local-only is the default. No cloud provider will receive this project data.'}
+              </Text>
+            </Card>
+
+            <Flex gap="3" justify="end" wrap="wrap">
+              {canCancel && (
+                <Button variant="soft" color="gray" size="3" type="button" onClick={onCancel}>
+                  Cancel
+                </Button>
+              )}
+              <Button
+                size="3"
+                type="submit"
+                highContrast
+                loading={isSubmitting}
+                disabled={
+                  !name.trim() ||
+                  (mode === 'brief'
+                    ? !brief.trim() || !selectedProvider
+                    : !drawingFile || !requirementsFile)
+                }
+              >
+                {mode === 'brief' ? 'Generate plan draft' : 'Create workspace'}
+              </Button>
+            </Flex>
+          </form>
+        </section>
+      </Card>
+    </div>
+  )
+}
+
+function FilePicker({
+  id,
+  label,
+  file,
+  placeholder,
+  onChange,
+}: {
+  id: string
+  label: string
+  file: File | null
+  placeholder: string
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void
+}) {
+  return (
+    <>
+      <Text as="label" size="2" weight="medium" htmlFor={id}>
+        {label}
+      </Text>
+      <label className="file-picker" htmlFor={id} data-filled={file ? true : undefined}>
+        <span className="file-picker__name">{file?.name ?? placeholder}</span>
+        <span className="file-picker__action">Browse</span>
+        <input
+          id={id}
+          name={id}
+          type="file"
+          accept=".json,application/json"
+          onChange={onChange}
+          aria-required="true"
+        />
+      </label>
+    </>
+  )
+}
+
+function PlanDraftPanel({
+  draft,
+  busy,
+  onAnswer,
+  onAccept,
+  onDiscard,
+}: {
+  draft: PlanDraft
+  busy: boolean
+  onAnswer: (answer: string) => void
+  onAccept: () => void
+  onDiscard: () => void
+}) {
+  const [answer, setAnswer] = useState('')
+  const isPending = draft.status === 'queued' || draft.status === 'running'
+  const candidate = draft.candidate
+
+  return (
+    <Card size="2" className="draft-review" aria-label="Plan draft">
+      <Heading as="h3" size="3">
+        {draft.status === 'review_required'
+          ? 'Review your floor plan'
+          : draft.status === 'needs_clarification'
+            ? 'A detail is needed'
+            : isPending
+              ? 'Drafting your plan'
+              : 'Plan draft'}
+      </Heading>
+      {draft.messages.map((message, index) => (
+        <Text
+          as="p"
+          size="2"
+          color={message.role === 'assistant' ? 'gray' : undefined}
+          key={`${message.role}-${index}`}
+        >
+          <strong>{message.role === 'assistant' ? 'DraftForge' : 'You'}:</strong> {message.content}
+        </Text>
+      ))}
+      {isPending && (
+        <Text size="2" color="gray" role="status">
+          The provider is preparing a candidate. It will be checked before it is shown for review.
+        </Text>
+      )}
+      {draft.status === 'review_required' && candidate && (
+        <>
+          <Text size="2">{draft.summary}</Text>
+          <Text size="2" color="gray">
+            {candidate.drawing.boundary.width_mm} × {candidate.drawing.boundary.height_mm} mm
+            {' · '}{candidate.drawing.rooms.length} rooms
+            {candidate.requirements.seat_count !== undefined &&
+              candidate.requirements.seat_count !== null &&
+              ` · ${candidate.requirements.seat_count} seats`}
+          </Text>
+          {candidate.requirements.note && (
+            <Callout.Root size="1" color="amber" variant="surface">
+              <Callout.Icon><InfoCircledIcon /></Callout.Icon>
+              <Callout.Text>Assumptions: {candidate.requirements.note}</Callout.Text>
+            </Callout.Root>
+          )}
+          {draft.issues.length > 0 && (
+            <ul className="draft-issues">
+              {draft.issues.map((issue, index) => (
+                <li key={`${issue.code}-${index}`}>{issue.message}</li>
+              ))}
+            </ul>
+          )}
+          <Text size="1" color="gray">
+            Geometry checks do not certify building-code, structural, accessibility or life-safety requirements.
+          </Text>
+        </>
+      )}
+      {draft.status === 'needs_clarification' && (
+        <form
+          className="draft-answer"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!answer.trim()) return
+            onAnswer(answer.trim())
+            setAnswer('')
+          }}
+        >
+          <TextArea
+            aria-label="Answer the plan question"
+            value={answer}
+            onChange={(event) => setAnswer(event.currentTarget.value)}
+            rows={2}
+            maxLength={4000}
+            placeholder="Add the missing detail…"
+            required
+          />
+          <Button type="submit" size="2" disabled={!answer.trim() || busy} loading={busy}>
+            Continue
+          </Button>
+        </form>
+      )}
+      {draft.summary && !isPending && draft.status !== 'review_required' && draft.status !== 'needs_clarification' && (
+        <Callout.Root size="1" color="red" variant="surface">
+          <Callout.Icon><CrossCircledIcon /></Callout.Icon>
+          <Callout.Text>{draft.summary}</Callout.Text>
+        </Callout.Root>
+      )}
+      <Flex gap="2" justify="end" wrap="wrap">
+        {draft.status === 'review_required' && (
+          <Button type="button" size="2" highContrast onClick={onAccept} loading={busy} disabled={busy}>
+            Accept as revision 01
+          </Button>
+        )}
+        {!isPending && draft.status !== 'accepted' && (
+          <Button type="button" size="2" variant="soft" color="gray" onClick={onDiscard} disabled={busy}>
+            Discard draft
+          </Button>
+        )}
+      </Flex>
+    </Card>
+  )
+}
+
+type InspectableOperation = Extract<ManualOperation, { entity_type: 'wall' }>
+  | Extract<ManualOperation, { entity_type: 'room' }>
+  | Extract<ManualOperation, { entity_type: 'door' }>
+  | Extract<ManualOperation, { entity_type: 'window' }>
+  | Extract<ManualOperation, { entity_type: 'block' }>
+
+function findInspectableOperation(
+  state: RevisionState | null,
+  entityId: string | null,
+): InspectableOperation | null {
+  if (!state || !entityId) return null
+  for (const entity of state.drawing.walls) {
+    if (entity.id === entityId) return { action: 'update', entity_type: 'wall', entity }
+  }
+  for (const entity of state.drawing.rooms) {
+    if (entity.id === entityId) return { action: 'update', entity_type: 'room', entity }
+  }
+  for (const entity of state.drawing.doors) {
+    if (entity.id === entityId) return { action: 'update', entity_type: 'door', entity }
+  }
+  for (const entity of state.drawing.windows) {
+    if (entity.id === entityId) return { action: 'update', entity_type: 'window', entity }
+  }
+  for (const entity of state.drawing.blocks) {
+    if (entity.id === entityId) return { action: 'update', entity_type: 'block', entity }
+  }
+  return null
+}
+
+interface InspectorFields {
+  name: string
+  startX: string
+  startY: string
+  endX: string
+  endY: string
+  minX: string
+  minY: string
+  maxX: string
+  maxY: string
+  thickness: string
+  offset: string
+  width: string
+  swing: string
+  x: string
+  y: string
+  rotation: string
+}
+
+function inspectorFields(operation: InspectableOperation): InspectorFields {
+  const empty: InspectorFields = {
+    name: '', startX: '', startY: '', endX: '', endY: '',
+    minX: '', minY: '', maxX: '', maxY: '', thickness: '',
+    offset: '', width: '', swing: 'left_in', x: '', y: '', rotation: '0',
+  }
+  switch (operation.entity_type) {
+    case 'wall':
+      return { ...empty, startX: String(operation.entity.start[0]), startY: String(operation.entity.start[1]),
+        endX: String(operation.entity.end[0]), endY: String(operation.entity.end[1]), thickness: String(operation.entity.thickness_mm) }
+    case 'room':
+      return { ...empty, name: operation.entity.name, minX: String(operation.entity.min[0]), minY: String(operation.entity.min[1]),
+        maxX: String(operation.entity.max[0]), maxY: String(operation.entity.max[1]) }
+    case 'door':
+      return { ...empty, offset: String(operation.entity.offset_mm), width: String(operation.entity.width_mm), swing: operation.entity.swing }
+    case 'window':
+      return { ...empty, offset: String(operation.entity.offset_mm), width: String(operation.entity.width_mm) }
+    case 'block':
+      return { ...empty, x: String(operation.entity.position[0]), y: String(operation.entity.position[1]),
+        rotation: String(operation.entity.rotation_deg) }
+  }
+}
+
+function InspectorNumberField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+}) {
+  return (
+    <TextField.Root
+      type="number"
+      step="1"
+      size="2"
+      value={value}
+      onChange={(event) => onChange(event.currentTarget.value)}
+      aria-label={label}
+    />
+  )
+}
+
+function PropertyInspector({
+  operation,
+  busy,
+  onSave,
+  onClose,
+}: {
+  operation: InspectableOperation
+  busy: boolean
+  onSave: (operation: InspectableOperation) => void
+  onClose: () => void
+}) {
+  const [fields, setFields] = useState(() => inspectorFields(operation))
+  const [error, setError] = useState<string | null>(null)
+
+  function number(key: keyof InspectorFields): number | null {
+    const value = Number(fields[key])
+    return Number.isFinite(value) && fields[key].trim() !== '' ? value : null
+  }
+
+  function save() {
+    setError(null)
+    let updated: InspectableOperation
+    switch (operation.entity_type) {
+      case 'wall': {
+        const x1 = number('startX'); const y1 = number('startY')
+        const x2 = number('endX'); const y2 = number('endY'); const thickness = number('thickness')
+        if (x1 === null || y1 === null || x2 === null || y2 === null || thickness === null) {
+          setError('Enter a valid number for every wall field.')
+          return
+        }
+        updated = { ...operation, entity: { ...operation.entity, start: [x1, y1], end: [x2, y2], thickness_mm: thickness } }
+        break
+      }
+      case 'room': {
+        const minX = number('minX'); const minY = number('minY')
+        const maxX = number('maxX'); const maxY = number('maxY')
+        if (!fields.name.trim() || minX === null || minY === null || maxX === null || maxY === null) {
+          setError('Enter a room name and valid coordinates.')
+          return
+        }
+        updated = { ...operation, entity: { ...operation.entity, name: fields.name, min: [minX, minY], max: [maxX, maxY] } }
+        break
+      }
+      case 'door': {
+        const offset = number('offset'); const width = number('width')
+        const swing = fields.swing === 'left_in' || fields.swing === 'right_in' ||
+          fields.swing === 'left_out' || fields.swing === 'right_out' ? fields.swing : null
+        if (offset === null || width === null || swing === null) {
+          setError('Enter a valid opening offset and width.')
+          return
+        }
+        updated = { ...operation, entity: { ...operation.entity, offset_mm: offset, width_mm: width, swing } }
+        break
+      }
+      case 'window': {
+        const offset = number('offset'); const width = number('width')
+        if (offset === null || width === null) {
+          setError('Enter a valid opening offset and width.')
+          return
+        }
+        updated = { ...operation, entity: { ...operation.entity, offset_mm: offset, width_mm: width } }
+        break
+      }
+      case 'block': {
+        const x = number('x'); const y = number('y')
+        let rotation: 0 | 90 | 180 | 270 | null = null
+        if (fields.rotation === '0') rotation = 0
+        if (fields.rotation === '90') rotation = 90
+        if (fields.rotation === '180') rotation = 180
+        if (fields.rotation === '270') rotation = 270
+        if (x === null || y === null || rotation === null) {
+          setError('Enter a valid position and rotation.')
+          return
+        }
+        updated = { ...operation, entity: { ...operation.entity, position: [x, y], rotation_deg: rotation } }
+        break
+      }
+    }
+    onSave(updated)
+  }
+
+  const field = (label: string, key: keyof InspectorFields) => (
+    <label className="inspector-field">
+      <Text size="1" color="gray">{label}</Text>
+      <InspectorNumberField label={label} value={fields[key]} onChange={(value) => setFields((current) => ({ ...current, [key]: value }))} />
+    </label>
+  )
+
+  return (
+    <Card size="2" className="property-inspector" aria-label="Entity properties">
+      <Flex align="center" justify="between" gap="2">
+        <Heading as="h3" size="3">Edit {operation.entity_type} · {operation.entity.id}</Heading>
+        <IconButton type="button" variant="ghost" color="gray" aria-label="Close inspector" onClick={onClose}>
+          <Cross2Icon />
+        </IconButton>
+      </Flex>
+      <div className="inspector-fields">
+        {operation.entity_type === 'wall' && (
+          <>
+            {field('Start X (mm)', 'startX')}{field('Start Y (mm)', 'startY')}
+            {field('End X (mm)', 'endX')}{field('End Y (mm)', 'endY')}
+            {field('Thickness (mm)', 'thickness')}
+          </>
+        )}
+        {operation.entity_type === 'room' && (
+          <>
+            <label className="inspector-field"><Text size="1" color="gray">Room name</Text>
+              <TextField.Root size="2" value={fields.name} onChange={(event) => setFields((current) => ({ ...current, name: event.currentTarget.value }))} aria-label="Room name" />
+            </label>
+            {field('Min X (mm)', 'minX')}{field('Min Y (mm)', 'minY')}
+            {field('Max X (mm)', 'maxX')}{field('Max Y (mm)', 'maxY')}
+          </>
+        )}
+        {(operation.entity_type === 'door' || operation.entity_type === 'window') && (
+          <>
+            <Text size="1" color="gray">Hosted by wall · {operation.entity.wall_id}</Text>
+            {field('Offset (mm)', 'offset')}{field('Width (mm)', 'width')}
+            {operation.entity_type === 'door' && (
+              <label className="inspector-field"><Text size="1" color="gray">Swing</Text>
+                <Select.Root value={fields.swing} onValueChange={(swing) => setFields((current) => ({ ...current, swing }))}>
+                  <Select.Trigger aria-label="Door swing" />
+                  <Select.Content position="popper">
+                    <Select.Item value="left_in">Left in</Select.Item>
+                    <Select.Item value="right_in">Right in</Select.Item>
+                    <Select.Item value="left_out">Left out</Select.Item>
+                    <Select.Item value="right_out">Right out</Select.Item>
+                  </Select.Content>
+                </Select.Root>
+              </label>
+            )}
+          </>
+        )}
+        {operation.entity_type === 'block' && (
+          <>
+            <Text size="1" color="gray">Catalog fixture · {operation.entity.block_id}</Text>
+            {field('Position X (mm)', 'x')}{field('Position Y (mm)', 'y')}
+            <label className="inspector-field"><Text size="1" color="gray">Rotation</Text>
+              <Select.Root value={fields.rotation} onValueChange={(rotation) => setFields((current) => ({ ...current, rotation }))}>
+                <Select.Trigger aria-label="Fixture rotation" />
+                <Select.Content position="popper">
+                  {[0, 90, 180, 270].map((rotation) => <Select.Item value={String(rotation)} key={rotation}>{rotation}°</Select.Item>)}
+                </Select.Content>
+              </Select.Root>
+            </label>
+          </>
+        )}
+      </div>
+      {error && <Text size="1" color="red" role="alert">{error}</Text>}
+      <Flex justify="end" gap="2">
+        <Button type="button" variant="soft" color="gray" onClick={onClose}>Cancel</Button>
+        <Button type="button" highContrast loading={busy} disabled={busy} onClick={save}>Save revision</Button>
+      </Flex>
+    </Card>
+  )
+}
+
+function ReferenceChips({
+  references,
+  onRemove,
+}: {
+  references: EntityReference[]
+  onRemove?: (id: string) => void
+}) {
+  return (
+    <ul className="reference-chips" aria-label="Referenced drawing entities">
+      {references.map((reference) => (
+        <li key={reference.id}>
+          <Badge size="2" variant="soft" color="indigo" radius="full" className="reference-chip">
+            <CursorArrowIcon aria-hidden="true" />
+            {referenceLabel(reference)}
+            {onRemove && (
+              <IconButton
+                size="1"
+                variant="ghost"
+                color="indigo"
+                radius="full"
+                type="button"
+                aria-label={`Remove reference ${referenceLabel(reference)}`}
+                onClick={() => onRemove(reference.id)}
+              >
+                <Cross2Icon width="12" height="12" />
+              </IconButton>
+            )}
+          </Badge>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function MessageList({ messages }: { messages: ProjectMessage[] }) {
+  if (messages.length === 0) {
+    return (
+      <div className="conversation-empty">
+        <Text as="p" size="3" weight="medium">
+          Describe one change to the current plan.
+        </Text>
+        <Text as="p" size="2" color="gray">
+          DraftForge will validate it before creating a new saved revision.
+        </Text>
+      </div>
+    )
+  }
+
+  return (
+    <ol className="message-list" aria-label="Conversation history">
+      {messages.map((message, index) => {
+        const isUser = message.role === 'user'
+        const { text, references } = isUser
+          ? splitReferencedMessage(message.content)
+          : { text: message.content, references: [] }
+        return (
+          <li
+            className={`message message--${isUser ? 'user' : 'assistant'}`}
+            key={`${message.created_at}-${index}`}
+          >
+            <Text as="span" size="1" weight="medium" color="gray" className="message__role">
+              {isUser ? 'You' : 'DraftForge'}
+            </Text>
+            <Text as="p" size="2">
+              {text}
+            </Text>
+            {references.length > 0 && <ReferenceChips references={references} />}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function RunSummary({
+  run,
+  isActive,
+  pollingError,
+}: {
+  run: AgentRun | null
+  isActive: boolean
+  pollingError: string | null
+}) {
+  if (!run) return null
+
+  const errors = run.issues.filter((issue) => issue.severity === 'error')
+  const warnings = run.issues.filter((issue) => issue.severity !== 'error')
+
+  return (
+    <Card className="run-summary" aria-live="polite" data-active={isActive || undefined}>
+      <Flex align="center" gap="2" wrap="wrap">
+        <Badge color={STATUS_COLORS[run.status] ?? 'gray'} variant="soft" size="2">
+          {isActive && <span className="status-pulse" aria-hidden="true" />}
+          {statusLabel(run.status)}
+        </Badge>
+        <Text size="1" color="gray" className="run-summary__provider">
+          {run.provider_id} / {run.model_id}
+        </Text>
+      </Flex>
+      {run.summary && (
+        <Text as="p" size="2" className="run-summary__text">
+          {run.summary}
+        </Text>
+      )}
+      {pollingError && (
+        <Text as="p" size="1" color="amber" role="status">
+          Could not refresh run status: {pollingError}. Retrying.
+        </Text>
+      )}
+      {errors.length > 0 && (
+        <Callout.Root color="red" size="1" variant="surface">
+          <Callout.Icon>
+            <CrossCircledIcon />
+          </Callout.Icon>
+          <div>
+            <Text as="p" size="2" weight="medium">
+              Validation errors
+            </Text>
+            <ul className="issue-list">
+              {errors.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.message}</li>)}
+            </ul>
+          </div>
+        </Callout.Root>
+      )}
+      {warnings.length > 0 && (
+        <Callout.Root color="amber" size="1" variant="surface">
+          <Callout.Icon>
+            <ExclamationTriangleIcon />
+          </Callout.Icon>
+          <div>
+            <Text as="p" size="2" weight="medium">
+              Warnings
+            </Text>
+            <ul className="issue-list">
+              {warnings.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.message}</li>)}
+            </ul>
+          </div>
+        </Callout.Root>
+      )}
+    </Card>
+  )
+}
+
+function Workspace({ themeMenu }: { themeMenu: ReactNode }) {
+  const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const [providers, setProviders] = useState<ProviderProfile[]>([])
+  const [project, setProject] = useState<ProjectDetail | null>(null)
+  const [selectedProjectId, setSelectedProjectId] = useState('')
+  const [revisions, setRevisions] = useState<Revision[]>([])
+  const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<ProjectMessage[]>([])
+  const [run, setRun] = useState<AgentRun | null>(null)
+  const [activeRunId, setActiveRunId] = useState<string | null>(null)
+  const [providerId, setProviderId] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [references, setReferences] = useState<EntityReference[]>([])
+  const [interactionMode, setInteractionMode] = useState<'reference' | 'inspect' | 'off'>('reference')
+  const [selection, setSelection] = useState<SelectionMap | null>(null)
+  const [selectionError, setSelectionError] = useState<{ revisionId: string; message: string } | null>(null)
+  const [revisionState, setRevisionState] = useState<RevisionState | null>(null)
+  const [revisionStateError, setRevisionStateError] = useState<{ revisionId: string; message: string } | null>(null)
+  const [inspectedId, setInspectedId] = useState<string | null>(null)
+  const [planDraft, setPlanDraft] = useState<PlanDraft | null>(null)
+  const [zoom, setZoom] = useState(1)
+  const [showSetup, setShowSetup] = useState(true)
+  const [initialLoading, setInitialLoading] = useState(true)
+  const [projectLoading, setProjectLoading] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [draftBusy, setDraftBusy] = useState(false)
+  const [manualSaving, setManualSaving] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [pageError, setPageError] = useState<string | null>(null)
+  const [providerError, setProviderError] = useState<string | null>(null)
+  const [pollingError, setPollingError] = useState<string | null>(null)
+  const workspaceRequest = useRef(0)
+  const selectedProjectRef = useRef('')
+  const promptRef = useRef<HTMLTextAreaElement>(null)
+
+  const loadWorkspace = useCallback(async (projectId: string) => {
+    const requestId = ++workspaceRequest.current
+    setProjectLoading(true)
+    setPageError(null)
+    try {
+      const [nextProject, nextRevisions] = await Promise.all([
+        getProject(projectId),
+        listRevisions(projectId),
+      ])
+      if (requestId !== workspaceRequest.current) return
+      selectedProjectRef.current = projectId
+      setSelectedProjectId(projectId)
+      setProject(nextProject)
+      setRevisions(nextRevisions.revisions)
+      setSelectedRevisionId(nextProject.active_revision_id)
+      setMessages(nextProject.messages)
+      setRun(nextProject.active_run)
+      setActiveRunId(nextProject.active_run?.id ?? null)
+      setShowSetup(false)
+      setZoom(1)
+    } finally {
+      if (requestId === workspaceRequest.current) setProjectLoading(false)
+    }
+  }, [])
+
+  const refreshProviders = useCallback(async () => {
+    try {
+      const result = await listProviders()
+      setProviders(result.providers)
+      setProviderError(null)
+    } catch (error) {
+      setProviderError(messageFromError(error))
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const result = await listProjects()
+        if (cancelled) return
+        setProjects(result.projects)
+        if (result.projects.length > 0) {
+          await loadWorkspace(result.projects[0].id)
+        }
+      } catch (error) {
+        if (!cancelled) setPageError(messageFromError(error))
+      } finally {
+        if (!cancelled) setInitialLoading(false)
+      }
+    })()
+    void listProviders()
+      .then((result) => {
+        if (cancelled) return
+        setProviders(result.providers)
+        setProviderError(null)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setProviderError(messageFromError(error))
+      })
+
+    return () => {
+      cancelled = true
+      workspaceRequest.current += 1
+    }
+  }, [loadWorkspace])
+
+  useEffect(() => {
+    if (!activeRunId) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const poll = async () => {
+      let latestRun: AgentRun
+      try {
+        latestRun = await getRun(activeRunId)
+      } catch (error) {
+        if (cancelled) return
+        setPollingError(messageFromError(error))
+        timer = setTimeout(poll, 2000)
+        return
+      }
+
+      if (cancelled) return
+      setRun(latestRun)
+      setPollingError(null)
+      if (isRunningStatus(latestRun.status)) {
+        timer = setTimeout(poll, 1000)
+        return
+      }
+
+      setActiveRunId(null)
+      try {
+        await loadWorkspace(latestRun.project_id)
+        if (selectedProjectRef.current === latestRun.project_id) setRun(latestRun)
+      } catch (error) {
+        if (selectedProjectRef.current === latestRun.project_id) {
+          setPageError(messageFromError(error))
+          setRun(latestRun)
+        }
+      }
+    }
+
+    void poll()
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [activeRunId, loadWorkspace])
+
+  useEffect(() => {
+    const draftId = planDraft?.id
+    if (!draftId || (planDraft.status !== 'queued' && planDraft.status !== 'running')) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const poll = async () => {
+      try {
+        const latest = await getPlanDraft(draftId)
+        if (cancelled) return
+        setPlanDraft(latest)
+        if (latest.status === 'queued' || latest.status === 'running') {
+          timer = setTimeout(poll, 1000)
+        }
+      } catch (error) {
+        if (cancelled) return
+        setPageError(messageFromError(error))
+        timer = setTimeout(poll, 2000)
+      }
+    }
+
+    timer = setTimeout(poll, 400)
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [planDraft?.id, planDraft?.status])
+
+  const activeRevisionId = project?.active_revision_id ?? null
+  // Entities can only be referenced on the active revision, because generation always edits it.
+  useEffect(() => {
+    if (!activeRevisionId) return
+    let cancelled = false
+    getSelectionMap(activeRevisionId)
+      .then((map) => {
+        if (!cancelled) setSelection(map)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setSelectionError({ revisionId: activeRevisionId, message: messageFromError(error) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeRevisionId])
+
+  useEffect(() => {
+    if (!activeRevisionId) return
+    let cancelled = false
+    getRevisionState(activeRevisionId)
+      .then((state) => {
+        if (cancelled) return
+        setRevisionState(state)
+        setRevisionStateError(null)
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        setRevisionStateError({ revisionId: activeRevisionId, message: messageFromError(error) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeRevisionId])
+
+  const activeSelection = selection?.revision_id === activeRevisionId ? selection : null
+  const activeRevisionState =
+    revisionState?.revision_id === activeRevisionId ? revisionState : null
+  const inspectedOperation = findInspectableOperation(activeRevisionState, inspectedId)
+  const draftPreviewIsActive =
+    planDraft?.status === 'review_required' && planDraft.candidate !== null
+  const availableIds = useMemo(
+    () => new Set(activeSelection?.entities.map((entity) => entity.id) ?? []),
+    [activeSelection],
+  )
+  // Drop references that no longer exist after the active revision changes.
+  const liveReferences = useMemo(
+    () => references.filter((reference) => availableIds.has(reference.id)),
+    [references, availableIds],
+  )
+  const selectedIds = useMemo(() => new Set(liveReferences.map((reference) => reference.id)), [liveReferences])
+
+  const availableProviders = useMemo(
+    () =>
+      providers.filter(
+        (provider) =>
+          project?.inference_policy === 'CLOUD_ALLOWED' || provider.deployment_class !== 'cloud',
+      ),
+    [providers, project?.inference_policy],
+  )
+  const selectedProvider =
+    availableProviders.find((provider) => provider.provider_id === providerId) ??
+    availableProviders[0]
+  const previewRevision = revisions.find((revision) => revision.id === selectedRevisionId)
+  const isHistoricalRevision =
+    Boolean(selectedRevisionId) && selectedRevisionId !== activeRevisionId
+  const composerLocked =
+    !selectedProvider ||
+    selectedProvider.health.available === false ||
+    Boolean(activeRunId) ||
+    sending ||
+    isHistoricalRevision
+  const canGenerate = Boolean(
+    project &&
+      activeRevisionId &&
+      selectedProvider &&
+      selectedProvider.health.available !== false &&
+      prompt.trim() &&
+      !isHistoricalRevision &&
+      !activeRunId &&
+      !projectLoading &&
+      !sending,
+  )
+
+  function toggleReference(entity: SelectableEntity) {
+    setReferences((current) => {
+      const live = current.filter((reference) => availableIds.has(reference.id))
+      if (live.some((reference) => reference.id === entity.id)) {
+        return live.filter((reference) => reference.id !== entity.id)
+      }
+      if (live.length >= MAX_REFERENCES) return live
+      return [...live, toReference(entity)]
+    })
+  }
+
+  async function createPlanFromBrief(data: {
+    name: string
+    brief: string
+    providerId: ProviderProfile['provider_id']
+    authorizeCloud: boolean
+  }) {
+    setCreating(true)
+    setPageError(null)
+    try {
+      const draft = await createPlanDraft({
+        name: data.name.trim(),
+        brief: data.brief.trim(),
+        provider_id: data.providerId,
+        inference_policy: data.authorizeCloud ? 'CLOUD_ALLOWED' : 'LOCAL_ONLY',
+      })
+      setPlanDraft(draft)
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function answerPlanQuestion(answer: string) {
+    if (!planDraft) return
+    setDraftBusy(true)
+    setPageError(null)
+    try {
+      setPlanDraft(await answerPlanDraft(planDraft.id, answer))
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  async function acceptPlanCandidate() {
+    if (!planDraft) return
+    setDraftBusy(true)
+    setPageError(null)
+    try {
+      const created = await acceptPlanDraft(planDraft.id)
+      setPlanDraft(null)
+      setProjects((current) => [...current.filter((item) => item.id !== created.id), created])
+      await loadWorkspace(created.id)
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  async function discardPlanCandidate() {
+    if (!planDraft) return
+    setDraftBusy(true)
+    setPageError(null)
+    try {
+      await discardPlanDraft(planDraft.id)
+      setPlanDraft(null)
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  async function saveManualEdit(operation: InspectableOperation) {
+    if (!project || !activeRevisionId) return
+    setManualSaving(true)
+    setPageError(null)
+    try {
+      await applyManualEdit(project.id, activeRevisionId, operation)
+      setInspectedId(null)
+      await loadWorkspace(project.id)
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setManualSaving(false)
+    }
+  }
+
+  async function createWorkspace(data: {
+    name: string
+    drawingFile: File | null
+    requirementsFile: File | null
+    authorizeCloud: boolean
+  }) {
+    const name = data.name.trim()
+    if (!data.drawingFile || !data.requirementsFile) {
+      setPageError('Choose both a drawing JSON file and a requirements JSON file.')
+      return
+    }
+
+    setCreating(true)
+    setPageError(null)
+    try {
+      const [drawing, requirements] = await Promise.all([
+        readJsonFile(data.drawingFile, 'drawing'),
+        readJsonFile(data.requirementsFile, 'requirements'),
+      ])
+      const created = await createProjectRequest({
+        name,
+        inference_policy: data.authorizeCloud ? 'CLOUD_ALLOWED' : 'LOCAL_ONLY',
+        drawing,
+        requirements,
+      })
+      setPlanDraft(null)
+      const projectList = await listProjects()
+      setProjects(projectList.projects)
+      setSelectedProjectId(created.id)
+      setReferences([])
+      await loadWorkspace(created.id)
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function submitPrompt(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!project || !selectedProvider || !prompt.trim()) return
+
+    setSending(true)
+    setPageError(null)
+    setPollingError(null)
+    try {
+      const newRun = await generate(project.id, {
+        prompt: prompt.trim(),
+        base_revision_id: activeRevisionId ?? '',
+        provider_id: selectedProvider.provider_id,
+        ...(liveReferences.length > 0 ? { references: liveReferences.map((reference) => reference.id) } : {}),
+      })
+      setPrompt('')
+      setReferences([])
+      setRun(newRun)
+      setActiveRunId(newRun.id)
+      const latestProject = await getProject(project.id)
+      setProject(latestProject)
+      setMessages(latestProject.messages)
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function handleRestore() {
+    if (!project || !selectedRevisionId || !activeRevisionId) return
+    setRestoring(true)
+    setPageError(null)
+    try {
+      await restoreRevision(project.id, selectedRevisionId, activeRevisionId)
+      setReferences([])
+      await loadWorkspace(project.id)
+    } catch (error) {
+      setPageError(messageFromError(error))
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  function handleProjectChange(id: string) {
+    if (!id || id === selectedProjectId) return
+    selectedProjectRef.current = id
+    setSelectedProjectId(id)
+    setProject(null)
+    setRevisions([])
+    setSelectedRevisionId(null)
+    setMessages([])
+    setReferences([])
+    setRun(null)
+    setActiveRunId(null)
+    setPageError(null)
+    void loadWorkspace(id).catch((error: unknown) => setPageError(messageFromError(error)))
+  }
+
+  const revisionIndex = previewRevision ? revisions.indexOf(previewRevision) : -1
+  const isCloud = project?.inference_policy === 'CLOUD_ALLOWED'
+  const selectionProblem =
+    selectionError && selectionError.revisionId === activeRevisionId && !activeSelection
+      ? selectionError.message
+      : null
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="/" aria-label="DraftForge home">
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28">
+              <path d="M4 4h20v20H4zM4 14h10M14 4v10m0 0h10M14 14v10" />
+            </svg>
+          </span>
+          <span>DraftForge</span>
+        </a>
+        <div className="topbar__controls">
+          <Select.Root
+            value={selectedProjectId}
+            onValueChange={handleProjectChange}
+            disabled={
+            projects.length === 0 ||
+            projectLoading ||
+            Boolean(planDraft && (planDraft.status === 'queued' || planDraft.status === 'running'))
+            }
+          >
+            <Select.Trigger
+              className="project-switcher"
+              variant="surface"
+              aria-label="Project"
+              placeholder="Select project"
+            />
+            <Select.Content position="popper" sideOffset={6}>
+              {projects.map((item) => (
+                <Select.Item value={item.id} key={item.id}>
+                  {item.name}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select.Root>
+          {project && (
+            <Tooltip
+              content={
+                isCloud
+                  ? 'Cloud inference was explicitly authorized for this project.'
+                  : 'Cloud inference is blocked for this project.'
+              }
+            >
+              <Badge
+                color={isCloud ? 'amber' : 'gray'}
+                variant="soft"
+                size="2"
+                className="policy-badge"
+                tabIndex={0}
+              >
+                {isCloud ? <GlobeIcon aria-hidden="true" /> : <LockClosedIcon aria-hidden="true" />}
+                {project.inference_policy}
+              </Badge>
+            </Tooltip>
+          )}
+          <Button
+            variant="soft"
+            color="gray"
+            className="topbar__new"
+            type="button"
+            onClick={() => setShowSetup(true)}
+          >
+            <PlusIcon aria-hidden="true" />
+            New project
+          </Button>
+          {themeMenu}
+        </div>
+      </header>
+
+      {pageError && (
+        <Callout.Root color="red" variant="surface" className="error-banner" role="alert">
+          <Callout.Icon>
+            <CrossCircledIcon />
+          </Callout.Icon>
+          <Callout.Text>{pageError}</Callout.Text>
+          <IconButton
+            variant="ghost"
+            color="red"
+            size="1"
+            type="button"
+            onClick={() => setPageError(null)}
+            aria-label="Dismiss error"
+          >
+            <Cross2Icon />
+          </IconButton>
+        </Callout.Root>
+      )}
+
+      <main className="workspace">
+        <section className="conversation-panel panel" aria-label="Conversation workspace">
+          <div className="panel-heading">
+            <Heading as="h1" size="4">
+              {showSetup ? 'New project' : 'Conversation'}
+            </Heading>
+            {activeRunId && (
+              <Badge color="indigo" variant="soft">
+                <span className="status-pulse" aria-hidden="true" />
+                {run ? statusLabel(run.status) : 'Run active'}
+              </Badge>
+            )}
+          </div>
+
+          {initialLoading ? (
+            <div className="panel-loading" role="status">
+              Loading workspace
+            </div>
+          ) : showSetup ? (
+            planDraft ? (
+              <PlanDraftPanel
+                draft={planDraft}
+                busy={draftBusy}
+                onAnswer={(answer) => void answerPlanQuestion(answer)}
+                onAccept={() => void acceptPlanCandidate()}
+                onDiscard={() => void discardPlanCandidate()}
+              />
+            ) : (
+              <SetupForm
+                canCancel={Boolean(project)}
+                isSubmitting={creating}
+                providers={providers}
+                onCancel={() => setShowSetup(false)}
+                onCreate={createWorkspace}
+                onCreateDraft={createPlanFromBrief}
+              />
+            )
+          ) : projectLoading ? (
+            <div className="panel-loading" role="status">
+              Loading workspace
+            </div>
+          ) : project ? (
+            <>
+              <div className="conversation-scroll">
+                <MessageList messages={messages} />
+                <RunSummary run={run} isActive={Boolean(activeRunId)} pollingError={pollingError} />
+              </div>
+              <form className="composer" onSubmit={submitPrompt}>
+                <div className="composer__settings">
+                  {availableProviders.length > 0 ? (
+                    <Select.Root
+                      value={selectedProvider?.provider_id ?? ''}
+                      onValueChange={setProviderId}
+                      disabled={Boolean(activeRunId) || sending}
+                    >
+                      <Select.Trigger
+                        variant="soft"
+                        color="gray"
+                        className="provider-trigger"
+                        aria-label="Configured provider"
+                      />
+                      <Select.Content position="popper" sideOffset={6}>
+                        {availableProviders.map((provider) => (
+                          <Select.Item
+                            value={provider.provider_id}
+                            key={provider.provider_id}
+                            textValue={`${provider.provider_id} · ${provider.model_id}`}
+                          >
+                            <span className="provider-option">
+                              <span
+                                className="provider-option__health"
+                                data-health={
+                                  provider.health.available === true
+                                    ? 'up'
+                                    : provider.health.available === false
+                                      ? 'down'
+                                      : 'unknown'
+                                }
+                                aria-hidden="true"
+                              />
+                              {provider.provider_id} · {provider.model_id}
+                              {provider.health.available === false ? ' · unavailable' : ''}
+                            </span>
+                          </Select.Item>
+                        ))}
+                      </Select.Content>
+                    </Select.Root>
+                  ) : (
+                    <Text size="2" color="gray">
+                      {project.inference_policy === 'LOCAL_ONLY'
+                        ? 'No configured local provider'
+                        : 'No configured provider'}
+                    </Text>
+                  )}
+                  <Tooltip content="Refresh provider status">
+                    <IconButton
+                      variant="ghost"
+                      color="gray"
+                      type="button"
+                      onClick={() => void refreshProviders()}
+                      disabled={Boolean(activeRunId)}
+                      aria-label="Refresh provider status"
+                    >
+                      <ReloadIcon />
+                    </IconButton>
+                  </Tooltip>
+                </div>
+                {providerError && (
+                  <Text as="p" size="1" color="red" role="alert">
+                    Provider status could not be loaded: {providerError}
+                  </Text>
+                )}
+                {selectedProvider?.health.available === false && (
+                  <Text as="p" size="1" color="red" role="status">
+                    Provider unavailable: {selectedProvider.health.message}
+                  </Text>
+                )}
+                {isHistoricalRevision && (
+                  <Callout.Root size="1" color="gray" variant="surface">
+                    <Callout.Icon>
+                      <InfoCircledIcon />
+                    </Callout.Icon>
+                    <Callout.Text role="status">
+                      You are previewing an older revision. Restore it before generating changes.
+                    </Callout.Text>
+                  </Callout.Root>
+                )}
+                {isCloud && (
+                  <Callout.Root size="1" color="amber" variant="surface">
+                    <Callout.Icon>
+                      <GlobeIcon />
+                    </Callout.Icon>
+                    <Callout.Text>
+                      Cloud inference is authorized. Prompts and drawing data may leave this device.
+                    </Callout.Text>
+                  </Callout.Root>
+                )}
+                <div className="composer__box" data-disabled={composerLocked || undefined}>
+                  {liveReferences.length > 0 && (
+                    <div className="composer__references">
+                      <ReferenceChips
+                        references={liveReferences}
+                        onRemove={(id) =>
+                          setReferences((current) => current.filter((reference) => reference.id !== id))
+                        }
+                      />
+                      <Button
+                        variant="ghost"
+                        color="gray"
+                        size="1"
+                        type="button"
+                        onClick={() => setReferences([])}
+                      >
+                        Clear
+                      </Button>
+                    </div>
+                  )}
+                  <TextArea
+                    ref={promptRef}
+                    id="prompt-input"
+                    aria-label="Describe a drawing change"
+                    variant="soft"
+                    color="gray"
+                    size="3"
+                    value={prompt}
+                    onChange={(event) => setPrompt(event.currentTarget.value)}
+                    maxLength={4000}
+                    rows={3}
+                    resize="vertical"
+                    placeholder={
+                      liveReferences.length > 0
+                        ? 'Describe what should change about the referenced items…'
+                        : 'Describe one change to the plan…'
+                    }
+                    disabled={composerLocked}
+                  />
+                </div>
+                <div className="composer__bottom">
+                  <Text size="1" color="gray">
+                    Changes are validated before they become revisions.
+                  </Text>
+                  <Button type="submit" size="2" highContrast disabled={!canGenerate} loading={sending}>
+                    {activeRunId ? 'Run in progress' : 'Generate revision'}
+                  </Button>
+                </div>
+              </form>
+            </>
+          ) : (
+            <div className="conversation-empty conversation-empty--first">
+              <Text as="p" size="3" weight="medium">
+                Create a workspace to begin.
+              </Text>
+              <Text as="p" size="2" color="gray">
+                Describe a plan to draft it conversationally, or import drawing and requirements JSON.
+              </Text>
+              <Button highContrast type="button" onClick={() => setShowSetup(true)}>
+                Choose local files
+              </Button>
+            </div>
+          )}
+        </section>
+
+        <section className="drawing-panel panel" aria-label="Drawing preview and revision history">
+          <div className="drawing-heading">
+            <Heading as="h2" size="4">
+              Plan preview
+            </Heading>
+            <div className="preview-controls">
+              <Tooltip content={interactionMode === 'reference' ? 'Stop referencing entities' : 'Reference entities in chat'}>
+                <IconButton
+                  variant={interactionMode === 'reference' ? 'soft' : 'ghost'}
+                  color={interactionMode === 'reference' ? 'indigo' : 'gray'}
+                  type="button"
+                  aria-label="Reference entities in chat"
+                  aria-pressed={interactionMode === 'reference'}
+                  disabled={!activeSelection || isHistoricalRevision || draftPreviewIsActive}
+                  onClick={() => setInteractionMode((current) => current === 'reference' ? 'off' : 'reference')}
+                >
+                  <CursorArrowIcon />
+                </IconButton>
+              </Tooltip>
+              <Tooltip content={interactionMode === 'inspect' ? 'Close entity inspector' : 'Inspect entity properties'}>
+                <IconButton
+                  variant={interactionMode === 'inspect' ? 'soft' : 'ghost'}
+                  color={interactionMode === 'inspect' ? 'indigo' : 'gray'}
+                  type="button"
+                  aria-label="Inspect entity properties"
+                  aria-pressed={interactionMode === 'inspect'}
+                  disabled={!activeSelection || isHistoricalRevision || draftPreviewIsActive}
+                  onClick={() => setInteractionMode((current) => current === 'inspect' ? 'off' : 'inspect')}
+                >
+                  <Pencil1Icon />
+                </IconButton>
+              </Tooltip>
+              <span className="preview-controls__rule" aria-hidden="true" />
+              <IconButton
+                variant="ghost"
+                color="gray"
+                type="button"
+                aria-label="Zoom out"
+                disabled={!(selectedRevisionId || draftPreviewIsActive) || zoom <= 0.6}
+                onClick={() => setZoom((current) => Math.max(0.6, Number((current - 0.2).toFixed(1))))}
+              >
+                <MinusIcon />
+              </IconButton>
+              <Text size="1" color="gray" className="zoom-level">
+                {Math.round(zoom * 100)}%
+              </Text>
+              <IconButton
+                variant="ghost"
+                color="gray"
+                type="button"
+                aria-label="Zoom in"
+                disabled={!(selectedRevisionId || draftPreviewIsActive) || zoom >= 2}
+                onClick={() => setZoom((current) => Math.min(2, Number((current + 0.2).toFixed(1))))}
+              >
+                <PlusIcon />
+              </IconButton>
+              <Button
+                variant="ghost"
+                color="gray"
+                size="1"
+                type="button"
+                disabled={!(selectedRevisionId || draftPreviewIsActive)}
+                onClick={() => setZoom(1)}
+              >
+                Fit
+              </Button>
+            </div>
+          </div>
+          <div className="revision-toolbar">
+            {draftPreviewIsActive ? (
+              <Text size="2" color="amber">Unaccepted plan draft · review before saving</Text>
+            ) : (
+              <Select.Root
+                value={selectedRevisionId ?? ''}
+                onValueChange={(value) => setSelectedRevisionId(value || null)}
+                disabled={!project || revisions.length === 0}
+              >
+                <Select.Trigger
+                  className="revision-trigger"
+                  variant="surface"
+                  aria-label="Preview revision"
+                  placeholder="No saved revisions"
+                />
+                <Select.Content position="popper" sideOffset={6}>
+                  {revisions.map((revision, index) => (
+                    <Select.Item value={revision.id} key={revision.id}>
+                      {revisionLabel(revision, index, activeRevisionId)}
+                    </Select.Item>
+                  ))}
+                </Select.Content>
+              </Select.Root>
+            )}
+            {!draftPreviewIsActive && isHistoricalRevision && (
+              <Button
+                variant="soft"
+                type="button"
+                onClick={() => void handleRestore()}
+                loading={restoring}
+                disabled={Boolean(activeRunId) || !activeRevisionId}
+              >
+                Restore this revision
+              </Button>
+            )}
+          </div>
+          <DrawingPreview
+            revisionId={draftPreviewIsActive ? planDraft?.id ?? null : selectedRevisionId}
+            previewSource={draftPreviewIsActive && planDraft ? planDraftPreviewUrl(planDraft.id) : null}
+            zoom={zoom}
+            selection={isHistoricalRevision || draftPreviewIsActive ? null : activeSelection}
+            interactionMode={isHistoricalRevision || draftPreviewIsActive ? 'off' : interactionMode}
+            selectedIds={selectedIds}
+            inspectedId={inspectedId}
+            onToggleEntity={(entity) => {
+              toggleReference(entity)
+              promptRef.current?.focus({ preventScroll: true })
+            }}
+            onSelectEntity={(entity) => setInspectedId(entity.id)}
+          />
+          {interactionMode === 'inspect' && inspectedOperation && !isHistoricalRevision && (
+            <PropertyInspector
+              key={`${inspectedOperation.entity_type}:${inspectedOperation.entity.id}`}
+              operation={inspectedOperation}
+              busy={manualSaving}
+              onSave={(operation) => void saveManualEdit(operation)}
+              onClose={() => setInspectedId(null)}
+            />
+          )}
+          {selectionProblem && (
+            <Text as="p" size="1" color="amber" role="status">
+              Entity references are unavailable: {selectionProblem}
+            </Text>
+          )}
+          {revisionStateError?.revisionId === activeRevisionId && !activeRevisionState && (
+            <Text as="p" size="1" color="amber" role="status">
+              Entity properties are unavailable: {revisionStateError.message}
+            </Text>
+          )}
+          <div className="export-row">
+            <div className="revision-caption">
+              {draftPreviewIsActive ? (
+                <Text size="1" color="gray">Exports are available after accepting the plan.</Text>
+              ) : previewRevision && revisionIndex >= 0 ? (
+                <>
+                  <Text size="2" weight="medium">
+                    {revisionLabel(previewRevision, revisionIndex, activeRevisionId)}
+                  </Text>
+                  {isHistoricalRevision && (
+                    <Text size="1" color="gray">
+                      Preview only; active revision unchanged.
+                    </Text>
+                  )}
+                </>
+              ) : (
+                <Text size="1" color="gray">
+                  Exports are available after a drawing is saved.
+                </Text>
+              )}
+            </div>
+            <div className="export-actions">
+              {!draftPreviewIsActive && selectedRevisionId ? (
+                <>
+                  <Button variant="surface" color="gray" asChild>
+                    <a href={exportUrl(selectedRevisionId, 'dxf')} download>
+                      <DownloadIcon aria-hidden="true" />
+                      Download DXF
+                    </a>
+                  </Button>
+                  <Button variant="surface" color="gray" asChild>
+                    <a href={exportUrl(selectedRevisionId, 'pdf')} download>
+                      <DownloadIcon aria-hidden="true" />
+                      Download PDF
+                    </a>
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button variant="surface" color="gray" type="button" disabled>
+                    Download DXF
+                  </Button>
+                  <Button variant="surface" color="gray" type="button" disabled>
+                    Download PDF
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="status-footer">
+        <Text size="1">PRELIMINARY · NOT FOR CONSTRUCTION</Text>
+        <Text size="1">
+          {isCloud ? (
+            'Cloud authorized for this project'
+          ) : (
+            <>
+              <CheckCircledIcon aria-hidden="true" className="status-footer__icon" />
+              Local-only by default
+            </>
+          )}
+        </Text>
+      </footer>
+    </div>
+  )
+}
+
+function App() {
+  const { preference, resolved, setPreference } = useAppearance()
+  return (
+    <Theme
+      appearance={resolved}
+      accentColor="indigo"
+      grayColor="slate"
+      radius="medium"
+      panelBackground="solid"
+      className="app-theme"
+    >
+      <Workspace
+        themeMenu={<ThemeMenu preference={preference} resolved={resolved} onChange={setPreference} />}
+      />
+    </Theme>
+  )
+}
+
+export default App

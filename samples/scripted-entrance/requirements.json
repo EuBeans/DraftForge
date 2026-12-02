@@ -1,0 +1,18 @@
+{
+  "width_mm": 12000.0,
+  "height_mm": 9000.0,
+  "required_room_names": [
+    "DINING",
+    "KITCHEN"
+  ],
+  "seat_count": 24,
+  "required_block_ids": [
+    "fridge",
+    "prep_counter"
+  ],
+  "required_door_ids": [
+    "door_entrance",
+    "door_kitchen"
+  ],
+  "note": "Synthetic drafting constraints only, not design or code requirements."
+}

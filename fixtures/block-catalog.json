@@ -1,0 +1,93 @@
+{
+  "units": "mm",
+  "blocks": [
+    {
+      "id": "table_4",
+      "category": "furniture",
+      "width_mm": 1800,
+      "height_mm": 1600,
+      "seat_count": 4,
+      "description": "Synthetic four-seat table and chairs, total footprint"
+    },
+    {
+      "id": "fridge",
+      "category": "equipment",
+      "width_mm": 800,
+      "height_mm": 800,
+      "seat_count": 0,
+      "description": "Synthetic refrigerator footprint"
+    },
+    {
+      "id": "prep_counter",
+      "category": "equipment",
+      "width_mm": 1800,
+      "height_mm": 700,
+      "seat_count": 0,
+      "description": "Synthetic preparation counter"
+    },
+    {
+      "id": "bed_single",
+      "category": "furniture",
+      "width_mm": 900,
+      "height_mm": 2000,
+      "seat_count": 0,
+      "description": "Synthetic single-bed footprint"
+    },
+    {
+      "id": "bed_double",
+      "category": "furniture",
+      "width_mm": 1500,
+      "height_mm": 2000,
+      "seat_count": 0,
+      "description": "Synthetic double-bed footprint"
+    },
+    {
+      "id": "sofa_2",
+      "category": "furniture",
+      "width_mm": 1800,
+      "height_mm": 850,
+      "seat_count": 2,
+      "description": "Synthetic two-seat sofa footprint"
+    },
+    {
+      "id": "desk",
+      "category": "furniture",
+      "width_mm": 1200,
+      "height_mm": 600,
+      "seat_count": 0,
+      "description": "Synthetic desk footprint"
+    },
+    {
+      "id": "chair",
+      "category": "furniture",
+      "width_mm": 450,
+      "height_mm": 450,
+      "seat_count": 1,
+      "description": "Synthetic chair footprint"
+    },
+    {
+      "id": "wardrobe",
+      "category": "furniture",
+      "width_mm": 1200,
+      "height_mm": 600,
+      "seat_count": 0,
+      "description": "Synthetic wardrobe footprint"
+    },
+    {
+      "id": "toilet",
+      "category": "equipment",
+      "width_mm": 700,
+      "height_mm": 700,
+      "seat_count": 0,
+      "description": "Synthetic toilet fixture footprint"
+    },
+    {
+      "id": "sink",
+      "category": "equipment",
+      "width_mm": 600,
+      "height_mm": 500,
+      "seat_count": 0,
+      "description": "Synthetic sink fixture footprint"
+    }
+  ]
+}

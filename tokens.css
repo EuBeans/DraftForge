@@ -1,0 +1,72 @@
+/* Hallmark · macrostructure: Workbench · N5 Floating pill · Ft2 Inline rule · theme: Quiet · tone: utilitarian · anchor hue: cool blue focus
+ * Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4
+ * Colour tokens resolve through Radix Themes' slate/indigo scales, which ship matched light and dark steps.
+ */
+:root {
+  --color-canvas-light: oklch(98% 0.006 255);
+  --color-canvas-dark: oklch(18% 0.008 255);
+
+  --font-display: "Geist Variable", "IBM Plex Sans Variable", sans-serif;
+  --font-body: "IBM Plex Sans Variable", "Geist Variable", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --page-gutter: clamp(1rem, 3vw, 2rem);
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+
+  --rule-hair: 1px;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-pill: 999px;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 120ms;
+  --dur-normal: 180ms;
+}
+
+.radix-themes {
+  --default-font-family: var(--font-body);
+  --heading-font-family: var(--font-display);
+  --code-font-family: var(--font-mono);
+  --strong-font-family: var(--font-body);
+  --em-font-family: var(--font-body);
+  --quote-font-family: var(--font-display);
+
+  --color-paper: var(--gray-2);
+  --color-paper-raised: var(--color-panel-solid);
+  --color-preview: var(--gray-3);
+  --color-ink: var(--gray-12);
+  --color-ink-muted: var(--gray-11);
+  --color-rule: var(--gray-a5);
+  --color-rule-strong: var(--gray-a7);
+  --color-accent: var(--accent-11);
+  --color-accent-soft: var(--accent-a3);
+  --color-focus: var(--focus-8);
+  --color-danger: var(--red-11);
+
+  --color-pick-hover-fill: var(--accent-a4);
+  --color-pick-selected-fill: var(--accent-a6);
+  --color-pick-stroke: var(--accent-9);
+  --color-sheet-filter: none;
+
+  --shadow-floating: 0 0.75rem 2rem -1.25rem var(--black-a7);
+}
+
+.radix-themes.dark {
+  /* Render the white CAD sheet as a dimmed negative so dark mode is not a glare panel. */
+  --color-sheet-filter: invert(0.9) hue-rotate(180deg);
+  --shadow-floating: 0 0.75rem 2rem -1rem var(--black-a11);
+}

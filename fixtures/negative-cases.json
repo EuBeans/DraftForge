@@ -1,0 +1,86 @@
+{
+  "cases": [
+    {
+      "id": "opening_outside_wall",
+      "operations": {
+        "operations": [
+          {
+            "action": "update",
+            "entity_type": "door",
+            "entity": {
+              "id": "door_entrance",
+              "wall_id": "wall_s",
+              "offset_mm": 11700,
+              "width_mm": 1000,
+              "swing": "left_in"
+            }
+          }
+        ]
+      },
+      "expected": "reject_final_validation"
+    },
+    {
+      "id": "orphan_door",
+      "operations": {
+        "operations": [
+          {
+            "action": "update",
+            "entity_type": "door",
+            "entity": {
+              "id": "door_entrance",
+              "wall_id": "wall_unknown",
+              "offset_mm": 4000,
+              "width_mm": 1000,
+              "swing": "left_in"
+            }
+          }
+        ]
+      },
+      "expected": "reject_final_validation"
+    },
+    {
+      "id": "block_outside",
+      "operations": {
+        "operations": [
+          {
+            "action": "update",
+            "entity_type": "block",
+            "entity": {
+              "id": "table_1",
+              "block_id": "table_4",
+              "position": [
+                -500,
+                1800
+              ],
+              "rotation_deg": 0,
+              "room_id": "room_dining"
+            }
+          }
+        ]
+      },
+      "expected": "reject_final_validation"
+    },
+    {
+      "id": "overlapping_blocks",
+      "operations": {
+        "operations": [
+          {
+            "action": "update",
+            "entity_type": "block",
+            "entity": {
+              "id": "table_1",
+              "block_id": "table_4",
+              "position": [
+                5000,
+                1800
+              ],
+              "rotation_deg": 0,
+              "room_id": "room_dining"
+            }
+          }
+        ]
+      },
+      "expected": "reject_final_validation"
+    }
+  ]
+}

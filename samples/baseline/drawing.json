@@ -1,0 +1,246 @@
+{
+  "schema_version": "1.0",
+  "units": "mm",
+  "boundary": {
+    "width_mm": 12000.0,
+    "height_mm": 9000.0
+  },
+  "walls": [
+    {
+      "id": "wall_s",
+      "start": [
+        100.0,
+        100.0
+      ],
+      "end": [
+        11900.0,
+        100.0
+      ],
+      "thickness_mm": 200.0
+    },
+    {
+      "id": "wall_e",
+      "start": [
+        11900.0,
+        100.0
+      ],
+      "end": [
+        11900.0,
+        8900.0
+      ],
+      "thickness_mm": 200.0
+    },
+    {
+      "id": "wall_n",
+      "start": [
+        11900.0,
+        8900.0
+      ],
+      "end": [
+        100.0,
+        8900.0
+      ],
+      "thickness_mm": 200.0
+    },
+    {
+      "id": "wall_w",
+      "start": [
+        100.0,
+        8900.0
+      ],
+      "end": [
+        100.0,
+        100.0
+      ],
+      "thickness_mm": 200.0
+    },
+    {
+      "id": "wall_partition",
+      "start": [
+        100.0,
+        5500.0
+      ],
+      "end": [
+        11900.0,
+        5500.0
+      ],
+      "thickness_mm": 200.0
+    }
+  ],
+  "rooms": [
+    {
+      "id": "room_dining",
+      "name": "DINING",
+      "min": [
+        200.0,
+        200.0
+      ],
+      "max": [
+        11800.0,
+        5400.0
+      ]
+    },
+    {
+      "id": "room_kitchen",
+      "name": "KITCHEN",
+      "min": [
+        200.0,
+        5600.0
+      ],
+      "max": [
+        11800.0,
+        8800.0
+      ]
+    }
+  ],
+  "doors": [
+    {
+      "id": "door_entrance",
+      "wall_id": "wall_s",
+      "offset_mm": 5000.0,
+      "width_mm": 1000.0,
+      "swing": "left_in"
+    },
+    {
+      "id": "door_kitchen",
+      "wall_id": "wall_partition",
+      "offset_mm": 8500.0,
+      "width_mm": 900.0,
+      "swing": "left_in"
+    }
+  ],
+  "windows": [
+    {
+      "id": "window_s",
+      "wall_id": "wall_s",
+      "offset_mm": 1500.0,
+      "width_mm": 1200.0
+    }
+  ],
+  "blocks": [
+    {
+      "id": "table_1",
+      "block_id": "table_4",
+      "position": [
+        2000.0,
+        1800.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_dining"
+    },
+    {
+      "id": "table_2",
+      "block_id": "table_4",
+      "position": [
+        5000.0,
+        1800.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_dining"
+    },
+    {
+      "id": "table_3",
+      "block_id": "table_4",
+      "position": [
+        8000.0,
+        1800.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_dining"
+    },
+    {
+      "id": "table_4",
+      "block_id": "table_4",
+      "position": [
+        2000.0,
+        4000.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_dining"
+    },
+    {
+      "id": "table_5",
+      "block_id": "table_4",
+      "position": [
+        5000.0,
+        4000.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_dining"
+    },
+    {
+      "id": "table_6",
+      "block_id": "table_4",
+      "position": [
+        8000.0,
+        4000.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_dining"
+    },
+    {
+      "id": "fridge_1",
+      "block_id": "fridge",
+      "position": [
+        1000.0,
+        8200.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_kitchen"
+    },
+    {
+      "id": "counter_1",
+      "block_id": "prep_counter",
+      "position": [
+        4000.0,
+        8200.0
+      ],
+      "rotation_deg": 0,
+      "room_id": "room_kitchen"
+    }
+  ],
+  "annotations": [
+    {
+      "id": "label_dining",
+      "position": [
+        10500.0,
+        3000.0
+      ],
+      "text": "DINING — 24 SEATS"
+    },
+    {
+      "id": "label_kitchen",
+      "position": [
+        8000.0,
+        7300.0
+      ],
+      "text": "KITCHEN"
+    }
+  ],
+  "dimensions": [
+    {
+      "id": "dim_width",
+      "start": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        12000.0,
+        0.0
+      ],
+      "offset_mm": -600.0
+    },
+    {
+      "id": "dim_height",
+      "start": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        9000.0
+      ],
+      "offset_mm": 600.0
+    }
+  ]
+}

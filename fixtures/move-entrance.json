@@ -1,0 +1,15 @@
+{
+  "operations": [
+    {
+      "action": "update",
+      "entity_type": "door",
+      "entity": {
+        "id": "door_entrance",
+        "wall_id": "wall_s",
+        "offset_mm": 4000,
+        "width_mm": 1000,
+        "swing": "left_in"
+      }
+    }
+  ]
+}

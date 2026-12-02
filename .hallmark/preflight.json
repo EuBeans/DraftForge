@@ -1,0 +1,17 @@
+{
+  "scanned_at": "2026-12-01",
+  "signals": {
+    "design_system_file": null,
+    "font_stack": "No frontend package, HTML entry point, or font imports",
+    "palette": "No existing CSS palette or design tokens",
+    "motion": "No frontend or motion dependency",
+    "spacing": "No existing frontend spacing scale",
+    "framework": "No frontend yet; architecture specifies React, TypeScript, and Vite"
+  },
+  "preserve": [],
+  "introduce": [
+    "Quiet theme tokens",
+    "Workbench macrostructure",
+    "Responsive interaction and state patterns"
+  ]
+}

@@ -1,0 +1,57 @@
+"""Editable R2013 model space and two vector sheets derived from the audited DXF."""
+
+import ezdxf
+from ezdxf.enums import TextEntityAlignment
+from shapely import union_all
+
+from ..domain.drawing import Drawing
+from ..domain.entities import Symbol
+from ..geometry.openings import door_geometry
+from ..geometry.walls import on_wall, wall_pieces
+from .blocks import define_symbol
+from .dimensions import add_dimensions
+
+NOTE = "PRELIMINARY — NOT FOR CONSTRUCTION"
+LAYERS = {"A-WALL": 50, "A-DOOR": 25, "A-GLAZ": 18, "A-FURN": 18,
+          "A-EQPM": 25, "A-ANNO": 18, "A-DIMS": 13, "A-NOTE": 25}
+
+
+def build(d: Drawing, catalog: dict[str, Symbol]):
+    doc = ezdxf.new("R2013", units=ezdxf.units.MM)
+    for name, weight in LAYERS.items():
+        doc.layers.new(name, dxfattribs={"lineweight": weight, "color": 7})
+    doc.styles.get("Standard").dxf.font = "DejaVuSans.ttf"
+    space = doc.modelspace()
+    solids = union_all([p for wall in d.walls for p in wall_pieces(wall, d, cut=True)])
+    for polygon in getattr(solids, "geoms", (solids,)):
+        if polygon.is_empty:
+            continue
+        for ring in [polygon.exterior, *polygon.interiors]:
+            space.add_lwpolyline(list(ring.coords)[:-1], close=True, dxfattribs={"layer": "A-WALL"})
+    walls = {w.id: w for w in d.walls}
+    for o in d.windows:
+        w = walls[o.wall_id]
+        for transverse in (-w.thickness_mm / 4, w.thickness_mm / 4):
+            space.add_line(on_wall(w, o.offset_mm, transverse),
+                           on_wall(w, o.offset_mm + o.width_mm, transverse),
+                           dxfattribs={"layer": "A-GLAZ"})
+    for o in d.doors:
+        hinge, leaf, angles = door_geometry(o, walls[o.wall_id])
+        space.add_line(hinge, leaf, dxfattribs={"layer": "A-DOOR"})
+        space.add_arc(hinge, o.width_mm, *angles, dxfattribs={"layer": "A-DOOR"})
+    for spec in catalog.values():
+        define_symbol(doc, spec)
+    for b in d.blocks:
+        layer = "A-FURN" if catalog[b.block_id].category == "furniture" else "A-EQPM"
+        space.add_blockref(b.block_id, b.position, dxfattribs={"rotation": b.rotation_deg, "layer": layer})
+    for a in d.annotations:
+        space.add_text(a.text, dxfattribs={"layer": "A-ANNO", "height": 135}).set_placement(
+            a.position, align=TextEntityAlignment.MIDDLE_CENTER)
+    add_dimensions(doc, d.dimensions)
+    space.add_text(f"{NOTE}   |   NTS", dxfattribs={"layer": "A-NOTE", "height": 195}).set_placement(
+        (0, d.boundary.height_mm + 450))
+    doc.set_modelspace_vport(height=d.boundary.height_mm * 1.4,
+                             center=(d.boundary.width_mm / 2, d.boundary.height_mm / 2))
+    return doc
+
+
