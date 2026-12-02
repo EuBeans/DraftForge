@@ -54,7 +54,7 @@ export interface Revision {
 }
 
 export interface ProviderProfile {
-  provider_id: 'ollama' | 'anthropic' | 'openai' | string
+  provider_id: 'ollama' | 'vllm' | 'anthropic' | 'openai' | string
   model_id: string
   deployment_class: 'local' | 'cloud' | string
   capabilities: unknown

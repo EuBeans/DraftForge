@@ -203,3 +203,62 @@ def test_clarification_stops_before_export(tmp_path):
     assert result.status == RunStatus.NEEDS_CLARIFICATION
     assert result.summary == "What is the required building width?"
     assert not list(tmp_path.iterdir())
+
+
+def test_leaked_tool_markup_is_retried_once_with_forced_tool_call(tmp_path):
+    drawing, requirements = models()
+    provider = ScriptedProvider([
+        response({"type": "text", "text": '<tool_call> {"get_drawing_state": {}}'}, finish="stop"),
+        response(good_move()),
+        response({"type": "text", "text": "Done."}, finish="stop"),
+    ])
+    result = asyncio.run(RunCoordinator(provider).run("edit", drawing, requirements, tmp_path / "out"))
+    assert result.status == RunStatus.SUCCEEDED
+    assert [r.tool_required for r in provider.requests] == [False, True, False]
+
+
+def test_explanation_without_change_is_reported_to_the_user(tmp_path):
+    drawing, requirements = models()
+    reason = "Adding seats conflicts with the locked seat_count."
+    provider = ScriptedProvider([
+        response({"type": "text", "text": '```json\n{"tool": "get_drawing_state"}\n```'}, finish="stop"),
+        response(call("get_drawing_state", {}, "state")),
+        response({"type": "text", "text": reason}, finish="stop"),
+    ])
+    result = asyncio.run(RunCoordinator(provider).run("add tables", drawing, requirements, tmp_path / "out"))
+    assert result.status == RunStatus.UNSUPPORTED and result.model_calls == 3
+    assert [r.tool_required for r in provider.requests] == [False, True, False]
+    assert result.summary.endswith(reason)
+    assert not list(tmp_path.iterdir())
+
+
+def test_tool_arguments_accept_json_arrays_for_point_tuples():
+    drawing, requirements = models()
+    tools = ToolRegistry(drawing, requirements)
+    moved = {"id": "table_1", "block_id": "table_4", "position": [2000, 1900],
+             "rotation_deg": 0, "room_id": "room_dining"}
+    outcome = tools.dispatch(ToolCall(id="move", name="apply_operations", arguments={
+        "operations": [{"action": "update", "entity_type": "block", "entity": moved}]}))
+    assert outcome.payload["ok"], outcome.payload
+    assert next(b for b in tools.drawing.blocks if b.id == "table_1").position == (2000, 1900)
+
+
+def test_apply_operations_without_operations_explains_expected_shape():
+    tools = ToolRegistry(*models())
+    for arguments in ({}, {"operations": '[{"action": "update"'}):
+        outcome = tools.dispatch(ToolCall(id="empty", name="apply_operations", arguments=arguments))
+        assert outcome.is_error and '"operations": [{"action"' in outcome.payload["issues"][0]["message"]
+
+
+def test_argument_less_failed_calls_are_resampled_without_polluting_history(tmp_path):
+    drawing, requirements = models()
+    provider = ScriptedProvider([
+        response(call("apply_operations", {}, "empty1")),
+        response(call("apply_operations", {}, "empty2")),
+        response(good_move()),
+        response({"type": "text", "text": "Done."}, finish="stop"),
+    ])
+    result = asyncio.run(RunCoordinator(provider).run("edit", drawing, requirements, tmp_path / "out"))
+    assert result.status == RunStatus.SUCCEEDED
+    history = [b for m in provider.requests[-1].messages for b in m.content if isinstance(b, ToolCall)]
+    assert all(b.arguments for b in history)

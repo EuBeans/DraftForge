@@ -27,10 +27,22 @@ SYSTEM_PROMPT = """You propose bounded edits to a preliminary 2D building floor 
 Use only the supplied deterministic tools. Never invent measurements or claim
 regulatory compliance. Correct validation errors using the locked requirements.
 Do not assume the plan is for a restaurant; honor the user's stated building use.
-The backend, not your message, decides whether a drawing is valid."""
+The backend, not your message, decides whether a drawing is valid.
+Start with get_drawing_state. Locked requirements (footprint, seat_count, required
+rooms, blocks and doors) cannot be changed by an edit. If the request conflicts with
+them, for example adding seats when seat_count is fixed, do not apply operations;
+reply in plain text explaining the conflict. Otherwise reply in plain text only after
+apply_operations has succeeded. Never reply that no change is needed: the user asked
+for one, so either apply it or name the locked requirement that blocks it."""
+
+TOOL_NUDGE = ("Your last reply contained no valid tool call. Call the provided tools "
+              "using the native function-calling format, or explain in plain text why "
+              "the change cannot be made.")
 
 
 DEFAULT_DEADLINE_SECONDS = 180
+MAX_TOOL_NUDGES = 3
+MAX_EMPTY_CALL_RESAMPLES = 3
 MAX_LOCAL_DEADLINE_SECONDS = 900
 
 
@@ -127,6 +139,9 @@ class RunCoordinator:
         messages = [Message(role="user", content=[TextBlock(text=prompt)])]
         deadline = monotonic() + self.limits.deadline_seconds
         correction_pending = False
+        nudges = 0
+        empty_resamples = 0
+        force_tool = False
         last_validation_issues: list[Issue] = []
         while model_calls < self.limits.max_model_calls:
             if correction_pending:
@@ -144,7 +159,9 @@ class RunCoordinator:
                 system_prompt=SYSTEM_PROMPT,
                 tools=tools.definitions,
                 output_limit=self.limits.output_limit,
+                tool_required=force_tool,
             )
+            force_tool = False
             try:
                 response = await asyncio.wait_for(self.provider.generate(request), timeout=remaining)
                 model_calls += 1
@@ -157,7 +174,7 @@ class RunCoordinator:
 
             text = " ".join(
                 block.text for block in response.content if isinstance(block, TextBlock)
-            )
+            ).strip()
             if response.finish_reason == "needs_clarification":
                 return result(RunStatus.NEEDS_CLARIFICATION,
                               text or "Essential drawing information is missing")
@@ -171,7 +188,18 @@ class RunCoordinator:
             messages.append(Message(role="assistant", content=response.content))
             if not calls:
                 if tools.drawing == drawing:
-                    return result(RunStatus.UNSUPPORTED, "Provider completed without proposing a drawing change")
+                    leaked = "<tool_call>" in text or "<function" in text or text.startswith(("```", "{"))
+                    if nudges == 0 or (leaked and nudges < MAX_TOOL_NUDGES):
+                        # Local models sometimes emit tool calls as unparsed text; retry with a forced call.
+                        # A prose explanation after the first retry ends the run as unsupported.
+                        nudges += 1
+                        force_tool = True
+                        messages.append(Message(role="user", content=[TextBlock(text=TOOL_NUDGE)]))
+                        continue
+                    summary = "Provider completed without proposing a drawing change"
+                    if text and not leaked:
+                        summary = f"{summary}: {text}"
+                    return result(RunStatus.UNSUPPORTED, summary)
                 try:
                     validate(tools.drawing, requirements, symbols)
                     publish_bundle(
@@ -215,6 +243,13 @@ class RunCoordinator:
                         Issue.model_validate(i)
                         for i in tool_result.payload.get("issues", [])
                     ]
+            if (empty_resamples < MAX_EMPTY_CALL_RESAMPLES
+                    and all(not c.arguments for c in calls) and all(r.is_error for r in tool_results)):
+                # Argument-less failed calls left in history tend to be repeated verbatim by local
+                # models; drop the turn so the next sample is drawn from the unchanged context.
+                empty_resamples += 1
+                messages.pop()
+                continue
             messages.append(Message(role="tool", content=tool_results))
 
         issue = Issue(code="model_call_budget", entity_ids=[], message="Model-call budget exhausted")

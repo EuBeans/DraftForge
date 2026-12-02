@@ -56,6 +56,8 @@ class LLMRequest(Model):
     system_prompt: str
     tools: list[ToolDefinition]
     output_limit: int = Field(gt=0, le=8192)
+    # Forces a tool call where the provider supports it; adapters without support ignore it.
+    tool_required: bool = False
 
 
 class ModelCapabilities(Model):
@@ -94,13 +96,15 @@ class HealthStatus(Model):
 class ProviderConfig(Model):
     """Trusted server-side configuration; never built from request payloads."""
 
-    provider: Literal["ollama", "anthropic", "openai"]
+    provider: Literal["ollama", "vllm", "anthropic", "openai"]
     model: str = Field(min_length=1, max_length=200)
     approved_endpoint: str
     deployment_class: Literal["local", "cloud"]
     request_timeout_seconds: float = Field(default=120, gt=0, le=900)
     connect_timeout_seconds: float = Field(default=5, gt=0, le=30)
     max_retries: int = Field(default=2, ge=0, le=3)
+    # vLLM/Qwen only: thinking consumes the output budget, so it is opt-in.
+    enable_thinking: bool = False
 
 
 class LLMProvider(Protocol):

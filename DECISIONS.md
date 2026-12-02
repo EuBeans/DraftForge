@@ -11,6 +11,7 @@
 | ADR-07 | SQLite + filesystem | Simple local persistence |
 | ADR-08 | Rectangular, axis-aligned preliminary drafting only | Avoid autonomous architecture and scope creep |
 | ADR-09 | Offline deterministic pipeline first | Isolate CAD correctness before AI integration |
+| ADR-10 | Local vLLM adapter (OpenAI-compatible chat API, loopback only) | User-approved; reuse an existing local GPU-served Qwen model under LOCAL_ONLY |
 
 ## Open questions (do not invent answers)
 - Actual restaurant drawing types and target AutoCAD version; sample files not yet supplied.

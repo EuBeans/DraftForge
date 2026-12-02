@@ -308,7 +308,10 @@ describe('DraftForge workspace', () => {
 
     await user.type(screen.getByLabelText('Answer the plan question'), '10 m by 8 m.')
     await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByRole('progressbar', { name: 'Waiting to start' })).toBeInTheDocument()
+    expect(screen.getByText('Drafting your plan…')).toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: 'Review your floor plan' })).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
     expect(screen.getByText('10000 × 8000 mm · 2 rooms')).toBeInTheDocument()
     expect(screen.getByText(/Assumptions: Assumed a compact layout/)).toBeInTheDocument()
     expect(screen.getByText(/do not certify building-code/)).toBeInTheDocument()

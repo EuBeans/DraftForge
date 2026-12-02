@@ -9,10 +9,12 @@ import pytest
 from app.agent.orchestrator import InferencePolicy, RunCoordinator, RunStatus
 from app.config import FIXTURES
 from app.domain.drawing import Drawing, Requirements
+from app.domain.operations import Batch
 from app.llm.base import LLMRequest, Message, ProviderConfig, ProviderError, TextBlock
 from app.llm.factory import ProviderPolicyError, build_provider, load_provider_config, with_run_deadline
 from app.llm.providers.anthropic import ANTHROPIC_ENDPOINT, AnthropicProvider
 from app.llm.providers.ollama import OllamaProvider
+from app.llm.providers.vllm import VLLMProvider
 
 PROMPT = "Move the entrance 1 m left along the same wall."
 
@@ -169,6 +171,142 @@ def test_ollama_output_limit_is_reported(tmp_path):
     asyncio.run(provider.health_check())
     result = run(provider, tmp_path / "out")
     assert result.status == RunStatus.FAILED and result.issues[0].code == "output_limit"
+
+
+VLLM_MODELS = {"data": [{"id": "qwen-local", "max_model_len": 32768}]}
+
+
+def vllm_server(chat_replies, models=VLLM_MODELS, probe_status=200):
+    seen = []
+
+    def handler(request: httpx.Request):
+        body = json.loads(request.content) if request.content else None
+        seen.append((request.url.path, body))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=models)
+        if body["max_tokens"] == 1:
+            return httpx.Response(probe_status, json=vllm_reply("") if probe_status == 200 else {})
+        index = len([b for p, b in seen if p == "/v1/chat/completions" and b["max_tokens"] != 1]) - 1
+        return httpx.Response(200, json=chat_replies[index])
+
+    return httpx.MockTransport(handler), seen
+
+
+def vllm_reply(content="", tool_calls=None, finish_reason="stop"):
+    message = {"role": "assistant", "content": content, "reasoning_content": "hidden"}
+    if tool_calls is not None:
+        message["tool_calls"] = [{"id": "chatcmpl-tool-same", "type": "function",
+                                  "function": {"name": c["function"]["name"],
+                                               "arguments": c["function"]["arguments"]
+                                               if isinstance(c["function"]["arguments"], str)
+                                               else json.dumps(c["function"]["arguments"])}}
+                                 for c in tool_calls]
+    return {"choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+
+
+def vllm_provider(transport, **overrides):
+    values = {"provider": "vllm", "model": "qwen-local", "deployment_class": "local",
+              "approved_endpoint": "http://127.0.0.1:8000"} | overrides
+    return VLLMProvider(ProviderConfig(**values), transport=transport)
+
+
+def test_vllm_tool_calls_correction_and_pairing_end_to_end(tmp_path):
+    transport, seen = vllm_server([
+        vllm_reply(tool_calls=[fn("apply_operations", INVALID), fn("measure_geometry", "{not json")],
+                   finish_reason="tool_calls"),
+        vllm_reply(tool_calls=[fn("apply_operations", VALID)], finish_reason="tool_calls"),
+        vllm_reply("Entrance moved."),
+    ])
+    provider = vllm_provider(transport)
+    assert asyncio.run(provider.health_check()).available
+    assert provider.capabilities.context_window == 32768
+
+    result = run(provider, tmp_path / "out")
+
+    assert result.status == RunStatus.SUCCEEDED, result
+    assert (result.model_calls, result.tool_calls, result.correction_rounds) == (3, 3, 1)
+    chats = [b for p, b in seen if p == "/v1/chat/completions" and b["max_tokens"] != 1]
+    first = chats[0]
+    assert first["chat_template_kwargs"] == {"enable_thinking": False} and first["tool_choice"] == "auto"
+    assert first["messages"][0]["role"] == "system"
+    # Server reused the same tool-call ID; internal IDs keep results paired with their calls.
+    assistant = next(m for m in chats[1]["messages"] if m["role"] == "assistant")
+    call_ids = [c["id"] for c in assistant["tool_calls"]]
+    assert call_ids == ["vllm_call_1", "vllm_call_2"]
+    tool_messages = [m for m in chats[1]["messages"] if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == call_ids
+    first_result, malformed = (json.loads(m["content"]) for m in tool_messages)
+    assert first_result["issues"][0]["code"] == "opening_length"
+    assert "Malformed tool arguments" in malformed["issues"][0]["message"]
+    assert all("hidden" not in json.dumps(b) for b in chats)
+
+
+@pytest.mark.parametrize("models, probe_status, reason", [
+    ({"data": [{"id": "other-model"}]}, 200, "does not serve qwen-local"),
+    (VLLM_MODELS, 400, "--enable-auto-tool-choice"),
+])
+def test_unverified_vllm_model_is_rejected_before_inference(tmp_path, models, probe_status, reason):
+    transport, _ = vllm_server([], models=models, probe_status=probe_status)
+    provider = vllm_provider(transport)
+    status = asyncio.run(provider.health_check())
+    assert not status.available and reason in status.message
+    result = run(provider, tmp_path / "out")
+    assert result.status == RunStatus.UNSUPPORTED and result.model_calls == 0
+
+
+def test_vllm_decodes_stringified_nested_tool_arguments(tmp_path):
+    from app.application.plan_drafts import PlanDraftCoordinator
+
+    drawing, requirements = models()
+    # qwen3_coder returns $ref-typed parameters as JSON strings rather than objects.
+    arguments = {"drawing": drawing.model_dump_json(), "requirements": requirements.model_dump_json()}
+    transport, seen = vllm_server([
+        vllm_reply("<tool_call>\n<parameter=submit_plan>"),
+        vllm_reply(tool_calls=[fn("submit_plan", arguments)], finish_reason="tool_calls"),
+    ])
+    provider = vllm_provider(transport)
+    asyncio.run(provider.health_check())
+
+    result = asyncio.run(PlanDraftCoordinator(provider, policy=InferencePolicy.LOCAL_ONLY)
+                         .run([{"role": "user", "content": "A 12 x 8 m cafe."}], tmp_path / "out"))
+
+    assert result.status == "review_required", result
+    assert result.drawing == drawing
+    chats = [b for p, b in seen if p == "/v1/chat/completions" and b["max_tokens"] != 1]
+    assert all(b["tool_choice"] == "required" for b in chats)
+    nudge = chats[1]["messages"][-1]
+    assert nudge["role"] == "user" and "submit_plan" in nudge["content"]
+
+
+def test_vllm_repairs_miscounted_brackets_in_stringified_arguments():
+    schema = Batch.model_json_schema()
+    op = '{"action": "update", "entity_type": "block", "entity": {"id": "B1", "position": [4500, 3000]'
+    # Observed from Qwen: one closing brace missing, or one extra after the array.
+    for text in (f"[{op}}}]", f"[{op}}}}}]}}", f'[{op}, "note": "a}}]"}}}}]'):
+        decoded = VLLMProvider._decode_nested({"operations": text}, schema)["operations"]
+        assert decoded[0]["entity"]["position"] == [4500, 3000], text
+    assert VLLMProvider._decode_nested({"operations": "[not json"}, schema) == {"operations": "[not json"}
+
+
+def test_vllm_output_limit_and_endpoint_policy(tmp_path):
+    transport, _ = vllm_server([vllm_reply("partial", finish_reason="length")])
+    provider = vllm_provider(transport)
+    asyncio.run(provider.health_check())
+    result = run(provider, tmp_path / "out")
+    assert result.status == RunStatus.FAILED and result.issues[0].code == "output_limit"
+    for endpoint in ("http://192.168.1.10:8000", "http://127.0.0.1:8000/v1"):
+        with pytest.raises(ValueError, match="vLLM"):
+            vllm_provider(None, approved_endpoint=endpoint)
+
+
+def test_factory_builds_local_vllm_under_local_only():
+    env = {"AI_PROVIDER": "vllm", "AI_MODEL": "qwen-local", "VLLM_BASE_URL": "http://127.0.0.1:6006",
+           "VLLM_ENABLE_THINKING": "1"}
+    config = load_provider_config(env)
+    assert config.deployment_class == "local" and config.enable_thinking
+    provider = build_provider(config, InferencePolicy.LOCAL_ONLY, env)
+    assert isinstance(provider, VLLMProvider) and not provider.capabilities.tool_calling
 
 
 def anthropic_config(**overrides):

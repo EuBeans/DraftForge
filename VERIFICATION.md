@@ -52,13 +52,13 @@ cloud-profile denial under `LOCAL_ONLY`. These verify the scripted portions of
 T09–T12. An explicit cloud-policy unit test uses only an in-process fake; it
 does not make a cloud request.
 
-**No live AI edit has succeeded.** Ollama was exercised locally, but its tested
-models did not produce a valid change. The scripted provider does not interpret
-prompts and is not evidence of agent quality.
+Live AI edits have succeeded only through the local vLLM adapter (see the evidence below).
+Ollama's tested models did not produce a valid change. The scripted provider does not
+interpret prompts and is not evidence of agent quality.
 
 ## M2 provider adapter evidence (mocked only)
 
-[Provider tests](backend/tests/test_providers.py) (30 cases) run all three adapters
+[Provider tests](backend/tests/test_providers.py) run all four adapters
 through the real coordinator. Native responses are served by in-process mock
 transports (`httpx.MockTransport`, `httpx2.MockTransport`), so no network is used.
 
@@ -68,6 +68,11 @@ transports (`httpx.MockTransport`, `httpx2.MockTransport`), so no network is use
   `done_reason=length`, non-loopback/proxied endpoints, cloud tags, remote or
   non-tool models (rejected before any `/api/chat` call), and outage → `failed`
   without fallback or publication (**T13, mocked**).
+- vLLM: multiple tool calls with server-reused IDs remapped to unique internal IDs and
+  paired with `tool_call_id` results, invalid geometry plus malformed argument JSON then
+  correction to a published bundle, `enable_thinking=false` sent by default,
+  `reasoning_content` not forwarded, `finish_reason=length`, unserved model or a failed
+  tool-choice probe (rejected before inference), and non-loopback or path endpoints.
 - Anthropic (SDK 2.15.0): multiple `tool_use` blocks with an unknown tool and a
   validation error returned as `tool_result` errors, then successful
   correction. Requests stay on `api.anthropic.com` even with `ANTHROPIC_BASE_URL`
@@ -114,7 +119,62 @@ Live local evidence (Ollama v0.40.19, `qwen3:4b`, CPU only: 22 cores, 31 GB RAM,
   generation ~8–17 tok/s; one call produced 1,284 thinking tokens (~150 s). Turning thinking off
   (`think:false`) puts the reasoning into the visible content on this model, so it is not used.
 
-Not verified: no successful live edit, no Claude or OpenAI model ID,
+Live local evidence (vLLM, `qwen3.8-27b` = `sakamakismile/Qwen3.8-27B-MTP-NVFP4`, RTX 5090 32 GB,
+`--tool-call-parser qwen3_coder --enable-auto-tool-choice`, server sampling temperature 0.6,
+endpoint `http://127.0.0.1:6006`). Prompt: "Move the entrance 1 m left along the same wall.":
+- `provider-health`: available; model listed and the tool-choice probe accepted (exit 0).
+- First run: **succeeded**; 4 model calls, 3 tool calls, 0 corrections. The published
+  `drawing.json` moves `door_entrance` on `wall_s` from `offset_mm` 5000 to 4000, together
+  with the DXF/SVG/PDF exports.
+- Thinking off (default), 2,048-token output limit, 8 runs: 6 **succeeded** (4–5 s each),
+  1 **unsupported** (ended without proposing an edit), 1 **failed** with `model_call_budget`
+  (12 calls). Nothing was published for the runs that did not succeed.
+- Thinking off, `--output-limit 8192`, 4 runs: 4 **succeeded** (4–6 s).
+- `VLLM_ENABLE_THINKING=1`, `--output-limit 8192`, 4 runs: 3 **succeeded** (8–26 s), 1
+  **unsupported** (50 s).
+- Results vary between runs because the server samples at temperature 0.6. This is a small
+  sample for a single edit, not a benchmark.
+- Plan drafts (brief "a small cafe with chairs and table", then "40 by 20"): at first every
+  `submit_plan` was rejected, because `qwen3_coder` returns `$ref`-typed parameters as JSON
+  strings, and the draft ended with `model_call_budget`. After these changes, 3 runs gave 2
+  `review_required` (1 and 5 model calls) and 1 `unsupported` (the model emitted unparsed
+  `<tool_call>` markup even after one nudge). The changes were: the adapter now decodes
+  those strings, the prompt states the wall/room/seat conventions and the approved catalog,
+  and drafts allow 12 calls / 300 s.
+- Plan drafts now set `tool_required` (vLLM `tool_choice: "required"`, Anthropic `any`,
+  OpenAI `required`; ignored by Ollama), because Qwen still sometimes answered in plain JSON
+  text. In 9 live runs every draft ended in a real tool call: `review_required` or a
+  clarification question, with no `missing_plan` or `model_call_budget` failures. In-app
+  check: "Coffee shop, 12 m by 8 m…" produced a draft for review, accepted as revision 01;
+  "Move the entrance door 2 m to the left" then **succeeded** as revision 02. Known gap: the
+  door swing arc is not checked against blocks, and in that revision it overlaps a chair.
+- Revision runs on the vLLM/Qwen server failed in three different ways:
+  1. **Tool calls written as text.** Qwen wrote tool calls as plain text such as
+     `{"tool": ...}` or `<tool_call>…`. The run ended as `unsupported` and the text was
+     discarded. Fix: up to 3 nudges for markup-like text, each followed by one request with
+     `tool_required`.
+  2. **Empty or broken `operations` argument.** Qwen sometimes emitted
+     `<function=apply_operations></function>` with no parameter (confirmed from the
+     generated tokens via logprobs). It also sometimes wrote the `operations` array as a
+     string with miscounted closing brackets. Each failure stayed in the history, so Qwen
+     repeated it until the 12-call budget ran out. Fixes:
+     - argument-less failed turns are dropped from the history and resampled (at most 3);
+     - the adapter repairs bracket balance, and domain validation still applies;
+     - tool errors now show the expected `operations` shape.
+  3. **Point arrays rejected.** Tool inputs are now validated in JSON mode, so point arrays
+     are accepted as tuples ("position expects a tuple").
+  
+  Results:
+  - Before the fixes, replays succeeded in 4 of 6 runs.
+  - After the fixes, 8 of 8 replays succeeded: 4 different block/door moves and rotations on
+    the "coffee shop" project, using 4–7 model calls.
+  - In-app, "Move table t1 500 mm to the right" **succeeded** as revision 03.
+  - "Add more tables" ends `unsupported` with Qwen's explanation, now shown to the user,
+    because the locked `seat_count` must match exactly.
+  - Guided decoding (named `tool_choice`) produced valid but repetitive operation arrays,
+    so it was not adopted.
+
+Not verified: no Claude or OpenAI model ID,
 API key or cloud authorization was available. Live wire compatibility, tool-use
 quality and benchmarks (latency, success, corrections, usage) remain untested.
 Parity between providers is not claimed.

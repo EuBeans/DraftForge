@@ -6,6 +6,7 @@ import { referenceLabel, toReference } from '../references'
 interface DrawingPreviewProps {
   revisionId: string | null
   previewSource?: string | null
+  pending?: boolean
   zoom: number
   selection: SelectionMap | null
   interactionMode: 'reference' | 'inspect' | 'off'
@@ -33,6 +34,7 @@ const points = (outline: [number, number][]) => outline.map(([x, y]) => `${x},${
 export function DrawingPreview({
   revisionId,
   previewSource = null,
+  pending = false,
   zoom,
   selection,
   interactionMode,
@@ -116,14 +118,18 @@ export function DrawingPreview({
         aria-label="Drawing preview. Use the zoom controls to enlarge, then drag or scroll to pan."
       >
         {!revisionId && !previewSource ? (
-          <div className="preview-empty">
+          <div className="preview-empty" data-pending={pending || undefined}>
             <span className="preview-empty__mark" aria-hidden="true">
               <svg viewBox="0 0 56 56">
                 <path d="M8 8h40v40H8zM8 28h20M28 8v20m0 0h20M28 28v20" />
               </svg>
             </span>
-            <p>Load a drawing to begin</p>
-            <span>The generated plan preview will appear here.</span>
+            <p>{pending ? 'Drafting your plan…' : 'Load a drawing to begin'}</p>
+            <span>
+              {pending
+                ? 'The preview will appear here once the candidate passes validation.'
+                : 'The generated plan preview will appear here.'}
+            </span>
           </div>
         ) : failedRevisionId === revisionId ? (
           <div className="preview-error" role="alert">

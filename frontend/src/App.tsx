@@ -74,6 +74,7 @@ import type {
   RevisionState,
 } from './api/types'
 import { DrawingPreview } from './components/DrawingPreview'
+import { WorkProgress } from './components/WorkProgress'
 import { ThemeMenu } from './components/ThemeMenu'
 import {
   MAX_REFERENCES,
@@ -399,9 +400,10 @@ function PlanDraftPanel({
         </Text>
       ))}
       {isPending && (
-        <Text size="2" color="gray" role="status">
-          The provider is preparing a candidate. It will be checked before it is shown for review.
-        </Text>
+        <WorkProgress
+          label={draft.status === 'queued' ? 'Waiting to start' : `Drafting with ${draft.model_id}`}
+          detail="The provider is preparing a candidate. It will be checked before it is shown for review."
+        />
       )}
       {draft.status === 'review_required' && candidate && (
         <>
@@ -824,6 +826,13 @@ function RunSummary({
           {run.provider_id} / {run.model_id}
         </Text>
       </Flex>
+      {isActive && (
+        <WorkProgress
+          key={run.id}
+          label={run.status === 'queued' ? 'Waiting to start' : 'Revising the drawing'}
+          detail="Changes are validated and exported before a new revision is saved."
+        />
+      )}
       {run.summary && (
         <Text as="p" size="2" className="run-summary__text">
           {run.summary}
@@ -1718,6 +1727,7 @@ function Workspace({ themeMenu }: { themeMenu: ReactNode }) {
           <DrawingPreview
             revisionId={draftPreviewIsActive ? planDraft?.id ?? null : selectedRevisionId}
             previewSource={draftPreviewIsActive && planDraft ? planDraftPreviewUrl(planDraft.id) : null}
+            pending={Boolean(planDraft && isRunningStatus(planDraft.status))}
             zoom={zoom}
             selection={isHistoricalRevision || draftPreviewIsActive ? null : activeSelection}
             interactionMode={isHistoricalRevision || draftPreviewIsActive ? 'off' : interactionMode}

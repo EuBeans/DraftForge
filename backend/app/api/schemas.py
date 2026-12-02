@@ -63,7 +63,7 @@ class PlanDraftCreate(RequestModel):
     name: str = Field(min_length=1, max_length=120)
     brief: str = Field(min_length=1, max_length=4000)
     inference_policy: InferencePolicy = InferencePolicy.LOCAL_ONLY
-    provider_id: Literal["ollama", "anthropic", "openai"]
+    provider_id: Literal["ollama", "vllm", "anthropic", "openai"]
 
     @field_validator("name", "brief")
     @classmethod
@@ -109,7 +109,7 @@ class ManualEditRequest(RequestModel):
 class GenerateRequest(RequestModel):
     prompt: str = Field(min_length=1, max_length=4000)
     base_revision_id: str
-    provider_id: Literal["ollama", "anthropic", "openai"]
+    provider_id: Literal["ollama", "vllm", "anthropic", "openai"]
     references: list[Id] = Field(default_factory=list, max_length=12)
 
     @field_validator("base_revision_id")

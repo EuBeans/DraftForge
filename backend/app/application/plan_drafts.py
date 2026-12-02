@@ -33,7 +33,31 @@ Do not invent essential dimensions or uses. If an essential value is missing,
 call request_clarification with one focused question. Otherwise submit a complete
 candidate with submit_plan. Put noncritical defaults and uncertainties in
 requirements.note. The backend validates geometry; the user must review the
-candidate before it becomes a saved revision."""
+candidate before it becomes a saved revision. Always respond by calling exactly one
+of the two tools; never answer or ask questions in plain text.
+
+Geometry conventions (millimetres, origin at the boundary's lower-left corner):
+- Walls are centerlines; their full thickness must stay inside the boundary. Inset
+  exterior wall centerlines by half the thickness, e.g. a 200 mm wall along the
+  bottom of a 12000 x 9000 boundary runs from [100, 100] to [11900, 100].
+- Rooms are clear interior rectangles and must not overlap any wall thickness or
+  each other, e.g. inside those walls a room spans min [200, 200] to max [11800, 8800].
+  An interior partition also has thickness: rooms on each side must stop half its
+  thickness away from its centerline, e.g. a 200 mm partition at y=5500 means rooms
+  end at y=5400 below and start at y=5600 above.
+- requirements.seat_count must equal the sum of seat counts of placed blocks.
+  table_4 already includes its four chairs; never add separate chairs around it.
+- Blocks are placed by footprint centre, must sit inside their room and must not
+  overlap walls or other blocks. Use only these approved block_id values:
+{catalog}"""
+
+
+def plan_system_prompt() -> str:
+    lines = [
+        f"  {s.id}: {s.width_mm:g} x {s.height_mm:g} mm, {s.seat_count} seats - {s.description}"
+        for s in catalog().values()
+    ]
+    return PLAN_SYSTEM_PROMPT.format(catalog="\n".join(lines))
 
 
 class PlanCandidate(Model):
@@ -60,8 +84,8 @@ class PlanDraftCoordinator:
         provider: LLMProvider,
         *,
         policy: InferencePolicy,
-        deadline_seconds: float = 180,
-        max_model_calls: int = 8,
+        deadline_seconds: float = 300,
+        max_model_calls: int = 12,
     ):
         self.provider = provider
         self.policy = policy
@@ -114,6 +138,7 @@ class PlanDraftCoordinator:
             ),
         ]
         deadline = monotonic() + self.deadline_seconds
+        nudged = False
         for _ in range(self.max_model_calls):
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -125,9 +150,10 @@ class PlanDraftCoordinator:
                 response = await asyncio.wait_for(
                     self.provider.generate(LLMRequest(
                         messages=messages,
-                        system_prompt=PLAN_SYSTEM_PROMPT,
+                        system_prompt=plan_system_prompt(),
                         tools=tools,
                         output_limit=8192,
+                        tool_required=True,
                     )),
                     timeout=remaining,
                 )
@@ -163,6 +189,12 @@ class PlanDraftCoordinator:
 
             calls = [block for block in response.content if isinstance(block, ToolCall)]
             messages.append(Message(role="assistant", content=response.content))
+            if not calls and not nudged:
+                # Local models sometimes answer in prose or leak unparsed tool-call markup.
+                nudged = True
+                messages.append(Message(role="user", content=[TextBlock(
+                    text="Respond only by calling submit_plan or request_clarification.")]))
+                continue
             if not calls:
                 return PlanDraftResult(
                     status="unsupported",

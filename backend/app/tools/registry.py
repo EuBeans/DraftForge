@@ -1,3 +1,4 @@
+import json
 from math import dist
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,6 +34,13 @@ class MeasureInput(Model):
 
 class BlocksInput(Model):
     category: Literal["furniture", "equipment"] | None = None
+
+
+OPERATIONS_HINT = (
+    'Call apply_operations again with "operations" as a JSON array of complete entities, e.g. '
+    '{"operations": [{"action": "update", "entity_type": "block", "entity": {"id": "B1", '
+    '"block_id": "table_4", "position": [4500, 3000], "rotation_deg": 0, "room_id": "R1"}}]}.'
+)
 
 
 class ToolRegistry:
@@ -92,12 +100,18 @@ class ToolRegistry:
                                    "issues": [issue.model_dump()]})
 
     def _get_drawing_state(self, args):
-        NoArgs.model_validate(args)
+        NoArgs.model_validate_json(json.dumps(args))
         return {"drawing": self.drawing.model_dump(mode="json", exclude_none=True),
                 "requirements": self.requirements.model_dump(mode="json")}
 
     def _apply_operations(self, args):
-        batch = Batch.model_validate(args)
+        operations = args.get("operations") if isinstance(args, dict) else None
+        if operations is None:
+            raise ValueError("apply_operations was called without an 'operations' argument. " + OPERATIONS_HINT)
+        if isinstance(operations, str):
+            raise ValueError("'operations' arrived as text that is not valid JSON; check that every "
+                             "{ and [ is closed. " + OPERATIONS_HINT)
+        batch = Batch.model_validate_json(json.dumps(args))
         candidate = working_copy(self.drawing, batch)
         validate(candidate, self.requirements, self.catalog)
         self.drawing = candidate
@@ -106,14 +120,14 @@ class ToolRegistry:
                                for op in batch.operations]}
 
     def _get_available_blocks(self, args):
-        options = BlocksInput.model_validate(args)
+        options = BlocksInput.model_validate_json(json.dumps(args))
         return {"blocks": [
             item.model_dump(mode="json") for item in self.catalog.values()
             if options.category is None or item.category == options.category
         ]}
 
     def _measure_geometry(self, args):
-        measure = MeasureInput.model_validate(args)
+        measure = MeasureInput.model_validate_json(json.dumps(args))
         if measure.points is not None:
             return {"kind": "distance", "value_mm": dist(*measure.points)}
         for kind in TYPES:
@@ -136,12 +150,12 @@ class ToolRegistry:
         raise ValueError(f"Unknown measurable entity: {measure.entity_id}")
 
     def _validate_drawing(self, args):
-        NoArgs.model_validate(args)
+        NoArgs.model_validate_json(json.dumps(args))
         validate(self.drawing, self.requirements, self.catalog)
         return {"valid": True}
 
     def _render_preview(self, args):
-        NoArgs.model_validate(args)
+        NoArgs.model_validate_json(json.dumps(args))
         with TemporaryDirectory(prefix="draftforge-preview-") as directory:
             export(self.drawing, self.catalog, Path(directory))
         return {"rendered": True, "bounds_mm": [

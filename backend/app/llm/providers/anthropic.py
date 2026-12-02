@@ -120,6 +120,7 @@ class AnthropicProvider:
                 messages=[self._native_message(m) for m in request.messages],
                 tools=[{"name": t.name, "description": t.description,
                         "input_schema": t.input_schema} for t in request.tools],
+                **({"tool_choice": {"type": "any"}} if request.tool_required and request.tools else {}),
             )
         except anthropic.RateLimitError:
             raise ProviderError("Anthropic rate limit reached after bounded retries") from None

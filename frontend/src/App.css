@@ -126,6 +126,12 @@
   overflow: clip;
 }
 
+/* A long chat must scroll inside the panel instead of stretching the shared grid row,
+   which would also stretch the drawing preview and push the plan off-screen. */
+.conversation-panel:has(> .conversation-scroll) {
+  contain: size;
+}
+
 .panel-heading,
 .drawing-heading {
   display: flex;
@@ -156,6 +162,99 @@
 @keyframes status-pulse {
   50% {
     opacity: 0.35;
+  }
+}
+
+.work-progress {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.work-progress__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.work-progress__label {
+  min-width: 0;
+  color: var(--color-ink);
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+
+.work-progress__elapsed {
+  flex: 0 0 auto;
+  color: var(--color-ink-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.work-progress__track {
+  position: relative;
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--accent-a3);
+}
+
+.work-progress__bar {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--accent-9);
+  animation: work-progress-slide 1.6s var(--ease-in-out) infinite;
+}
+
+@keyframes work-progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.work-progress__detail {
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+}
+
+.preview-empty[data-pending] .preview-empty__mark {
+  border-color: var(--accent-a7);
+  color: var(--accent-11);
+}
+
+.preview-empty[data-pending] .preview-empty__mark path {
+  stroke-dasharray: 160;
+  animation: plan-trace 2.4s var(--ease-in-out) infinite;
+}
+
+@keyframes plan-trace {
+  0% {
+    stroke-dashoffset: 160;
+  }
+  60%,
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-progress__bar {
+    width: 100%;
+    animation: none !important;
+    opacity: 0.5;
+  }
+
+  .preview-empty[data-pending] .preview-empty__mark path {
+    animation: none !important;
+    stroke-dasharray: none;
   }
 }
 

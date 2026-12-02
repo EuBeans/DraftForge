@@ -6,6 +6,7 @@ from ..agent.orchestrator import DEFAULT_DEADLINE_SECONDS, MAX_LOCAL_DEADLINE_SE
 from .base import LLMProvider, ProviderConfig
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_VLLM_URL = "http://127.0.0.1:8000"
 
 
 class ProviderPolicyError(ValueError):
@@ -20,6 +21,11 @@ def load_provider_config(env: Mapping[str, str]) -> ProviderConfig:
     if provider == "ollama":
         return ProviderConfig(provider="ollama", model=model, deployment_class="local",
                               approved_endpoint=env.get("OLLAMA_BASE_URL", DEFAULT_OLLAMA_URL))
+    if provider == "vllm":
+        thinking = env.get("VLLM_ENABLE_THINKING", "").strip().lower() in ("1", "true", "yes")
+        return ProviderConfig(provider="vllm", model=model, deployment_class="local",
+                              approved_endpoint=env.get("VLLM_BASE_URL", DEFAULT_VLLM_URL),
+                              enable_thinking=thinking)
     if provider == "anthropic":
         from .providers.anthropic import ANTHROPIC_ENDPOINT
 
@@ -30,7 +36,7 @@ def load_provider_config(env: Mapping[str, str]) -> ProviderConfig:
 
         return ProviderConfig(provider="openai", model=model, deployment_class="cloud",
                               approved_endpoint=OPENAI_ENDPOINT)
-    raise ValueError("AI_PROVIDER must be 'ollama', 'anthropic' or 'openai'")
+    raise ValueError("AI_PROVIDER must be 'ollama', 'vllm', 'anthropic' or 'openai'")
 
 
 def with_run_deadline(config: ProviderConfig, seconds: float) -> ProviderConfig:
@@ -53,6 +59,10 @@ def build_provider(config: ProviderConfig, policy: InferencePolicy,
         from .providers.ollama import OllamaProvider
 
         return OllamaProvider(config)
+    if config.provider == "vllm":
+        from .providers.vllm import VLLMProvider
+
+        return VLLMProvider(config)
     if config.provider == "openai":
         from .providers.openai import OpenAIProvider
 

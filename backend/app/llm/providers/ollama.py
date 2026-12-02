@@ -23,19 +23,19 @@ from ..base import (
 _UNVERIFIED = ModelCapabilities(tool_calling=False, structured_output=False)
 
 
-def require_loopback_endpoint(url: str) -> str:
+def require_loopback_endpoint(url: str, label: str = "Ollama") -> str:
     parts = urlsplit(url)
     if parts.scheme != "http" or parts.username or parts.password or parts.query or parts.fragment:
-        raise ValueError("Ollama endpoint must be a plain http:// loopback URL")
+        raise ValueError(f"{label} endpoint must be a plain http:// loopback URL")
     if parts.path not in ("", "/"):
-        raise ValueError("Ollama endpoint must not include a path (no proxies)")
+        raise ValueError(f"{label} endpoint must not include a path (no proxies)")
     host = parts.hostname or ""
     if host != "localhost":
         try:
             if not ip_address(host).is_loopback:
                 raise ValueError
         except ValueError:
-            raise ValueError("Ollama endpoint must be loopback in V0.1") from None
+            raise ValueError(f"{label} endpoint must be loopback in V0.1") from None
     return f"http://{parts.netloc}"
 
 

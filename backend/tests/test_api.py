@@ -103,6 +103,7 @@ def test_failed_generation_does_not_change_revision_or_publish_artifacts(tmp_pat
     def provider_factory(_provider_id, _policy):
         return ScriptedProvider([
             LLMResponse(content=[], finish_reason="stop"),
+            LLMResponse(content=[], finish_reason="stop"),
         ])
 
     app = create_app(tmp_path, provider_factory)

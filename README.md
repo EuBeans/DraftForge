@@ -70,6 +70,9 @@ One provider is fixed per run, built from server-side environment variables only
 # Local (default policy LOCAL_ONLY)
 export AI_PROVIDER=ollama AI_MODEL=<installed-tool-capable-model>
 export OLLAMA_BASE_URL=http://127.0.0.1:11434   # optional; loopback only
+# or a local vLLM server (OpenAI-compatible API, started with --enable-auto-tool-choice):
+# export AI_PROVIDER=vllm AI_MODEL=<served-model-name> VLLM_BASE_URL=http://127.0.0.1:8000
+# export VLLM_ENABLE_THINKING=1   # optional; Qwen thinking is off by default
 uv run --offline --locked python -m app.cli provider-health
 uv run --offline --locked python -m app.cli run --input ../fixtures/restaurant-basic.json \
   --prompt "Move the entrance 1 m left along the same wall." --output-dir ../artifacts/live-run
@@ -88,6 +91,14 @@ uv run --locked python -m app.cli provider-health --allow-cloud
   `run` always performs this check first. Tool calls get stable internal IDs.
   Arguments that are not a JSON object are returned to the model as a structured
   input error, never executed.
+- [vLLM adapter](backend/app/llm/providers/vllm.py) (**user-approved local addition**):
+  OpenAI-compatible `/v1/chat/completions` with `tool_choice=auto` over plain `httpx` (no SDK).
+  It uses the same loopback-only endpoint rules as Ollama, ignores proxy variables and
+  follows no redirects. `provider-health` first checks that `/v1/models` serves
+  `AI_MODEL`, then sends a 1-token tool probe that vLLM rejects unless it was started
+  with `--enable-auto-tool-choice`. Tool calls get stable internal IDs (`vllm_call_N`).
+  `reasoning_content` is never exposed. Qwen thinking is turned off with
+  `chat_template_kwargs.enable_thinking=false` unless you set `VLLM_ENABLE_THINKING=1`.
 - [Anthropic adapter](backend/app/llm/providers/anthropic.py): official SDK
   (`anthropic==2.15.0`), Messages API tool use. The key and the official base URL are
   passed explicitly, so SDK profiles, config files and `ANTHROPIC_BASE_URL` are
@@ -104,7 +115,7 @@ uv run --locked python -m app.cli provider-health --allow-cloud
   errors map to explicit outcomes. Built-in OpenAI tools are never requested;
   reasoning items are not exposed.
 - Run deadline (**user-approved spec change**): the default stays 180 s. For local
-  Ollama only, `run --deadline-seconds N` (up to 900) extends both the run deadline
+  providers (Ollama, vLLM) only, `run --deadline-seconds N` (up to 900) extends both the run deadline
   and the request timeout. Cloud providers above 180 s are refused.
   `run --output-limit N` (default 2048, max 8192) sets the output tokens per model call;
   for reasoning models this includes hidden thinking.
@@ -115,6 +126,11 @@ are stored in `~/.ollama`. Start it with
 pulled and passes `provider-health`, but neither `qwen3:4b`, `qwen2.5:3b`, nor `qwen2.5:7b` completed a
 valid edit here (see
 [VERIFICATION.md](VERIFICATION.md)).
+
+Local vLLM on this machine: the server listens on port 6006 and serves `qwen3.8-27b`
+with `--tool-call-parser qwen3_coder --enable-auto-tool-choice`. Use
+`AI_PROVIDER=vllm AI_MODEL=qwen3.8-27b VLLM_BASE_URL=http://127.0.0.1:6006`. It passes
+`provider-health`, and live edits succeed (see [VERIFICATION.md](VERIFICATION.md)).
 
 Residual dependency notes: the Anthropic SDK installs `opentelemetry-api`
 (API only, no exporter). The SDK still honours `ANTHROPIC_CUSTOM_HEADERS` if

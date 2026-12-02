@@ -115,6 +115,7 @@ class OpenAIProvider:
                         "parameters": t.input_schema, "strict": False} for t in request.tools],
                 max_output_tokens=request.output_limit,
                 store=False,
+                **({"tool_choice": "required"} if request.tool_required and request.tools else {}),
             )
         except openai.RateLimitError:
             raise ProviderError("OpenAI rate limit reached after bounded retries") from None
