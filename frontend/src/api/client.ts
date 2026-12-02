@@ -1,6 +1,8 @@
 import type {
   AgentRun,
   ApiErrorPayload,
+  CatalogBlock,
+  DrawingHistory,
   GenerateRequest,
   ManualOperation,
   PlanDraft,
@@ -9,7 +11,7 @@ import type {
   ProjectDetail,
   ProjectSummary,
   ProviderProfile,
-  Revision,
+  Requirements,
   RevisionState,
   SelectionMap,
 } from './types'
@@ -122,8 +124,8 @@ export function planDraftPreviewUrl(draftId: string): string {
   return `${API_BASE}/drafts/${encodeURIComponent(draftId)}/preview`
 }
 
-export function listRevisions(projectId: string): Promise<{ revisions: Revision[] }> {
-  return request(`/projects/${encodeURIComponent(projectId)}/revisions`)
+export function getHistory(projectId: string): Promise<DrawingHistory> {
+  return request(`/projects/${encodeURIComponent(projectId)}/history`)
 }
 
 export function listProviders(): Promise<{ providers: ProviderProfile[] }> {
@@ -144,15 +146,15 @@ export function getRun(runId: string): Promise<AgentRun> {
   return request(`/runs/${encodeURIComponent(runId)}`)
 }
 
-export function restoreRevision(
+export function navigateHistory(
   projectId: string,
-  revisionId: string,
+  entryId: string,
   baseRevisionId: string,
 ): Promise<ProjectSummary> {
-  return request(`/projects/${encodeURIComponent(projectId)}/restore`, {
+  return request(`/projects/${encodeURIComponent(projectId)}/history/navigate`, {
     method: 'POST',
     body: JSON.stringify({
-      revision_id: revisionId,
+      entry_id: entryId,
       base_revision_id: baseRevisionId,
     }),
   })
@@ -162,20 +164,28 @@ export function getSelectionMap(revisionId: string): Promise<SelectionMap> {
   return request(`/revisions/${encodeURIComponent(revisionId)}/selection-map`)
 }
 
+export function listCatalogBlocks(): Promise<{ blocks: CatalogBlock[] }> {
+  return request('/catalog/blocks')
+}
+
 export function getRevisionState(revisionId: string): Promise<RevisionState> {
   return request(`/revisions/${encodeURIComponent(revisionId)}/state`)
 }
 
+/** Commit a validated edit: operations, a full plan-rules replacement (which also resizes the footprint), or both. */
 export function applyManualEdit(
   projectId: string,
   baseRevisionId: string,
-  operation: ManualOperation,
+  operation: ManualOperation | ManualOperation[] | null,
+  requirements?: Requirements,
 ): Promise<ProjectSummary> {
+  const operations = operation === null ? [] : Array.isArray(operation) ? operation : [operation]
   return request(`/projects/${encodeURIComponent(projectId)}/edits`, {
     method: 'POST',
     body: JSON.stringify({
       base_revision_id: baseRevisionId,
-      batch: { operations: [operation] },
+      ...(operations.length ? { batch: { operations } } : {}),
+      ...(requirements ? { requirements } : {}),
     }),
   })
 }

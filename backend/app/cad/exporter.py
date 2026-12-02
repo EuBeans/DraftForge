@@ -38,6 +38,10 @@ def audit(path: Path, d: Drawing):
     inserts = Counter((e.dxf.name, tuple(e.dxf.insert)[:2], e.dxf.rotation)
                       for e in space.query("INSERT"))
     expected = Counter((b.block_id, b.position, b.rotation_deg) for b in d.blocks)
+    expected.update(
+        (f"DF_CUSTOM_FIXTURE_{index:03d}", fixture.position, fixture.rotation_deg)
+        for index, fixture in enumerate(d.custom_fixtures, start=1)
+    )
     measured = sorted(e.get_measurement() for e in space.query('DIMENSION[layer=="A-DIMS"]'))
     lengths = sorted(dist(dim.start, dim.end) for dim in d.dimensions)
     if not (doc.units == ezdxf.units.MM and all(name in doc.layers for name in LAYERS)

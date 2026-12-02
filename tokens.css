@@ -1,42 +1,115 @@
-/* Hallmark · macrostructure: Workbench · N5 Floating pill · Ft2 Inline rule · theme: Quiet · tone: utilitarian · anchor hue: cool blue focus
- * Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4
- * Colour tokens resolve through Radix Themes' slate/indigo scales, which ship matched light and dark steps.
+/* Hallmark · macrostructure: Workbench (app: app bar · chat rail · canvas) · nav: full-bleed app bar · footer: none (canvas stamp)
+ * theme: Quiet · genre: modern-minimal · tone: technical · anchor hue: indigo 275 (palettes: technical · blueprint · graphite)
+ * Hallmark · pre-emit critique: P5 H4 E4 S4 R5 V4
+ * System: design.md ("Drafting table"). Colour roles alias Radix Themes scales, which ship matched light/dark steps.
  */
-:root {
-  --color-canvas-light: oklch(98% 0.006 255);
-  --color-canvas-dark: oklch(18% 0.008 255);
 
+/* ── Static scales ─────────────────────────────────────────────── */
+:root {
+  /* Page backgrounds outside the Radix theme root (overscroll, first paint). */
+  --color-canvas-light: oklch(97.5% 0.006 265);
+  --color-canvas-dark: oklch(17.5% 0.01 265);
+
+  /* Type */
   --font-display: "Geist Variable", "IBM Plex Sans Variable", sans-serif;
   --font-body: "IBM Plex Sans Variable", "Geist Variable", sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
 
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+
+  --leading-tight: 1.25;
+  --leading-body: 1.5;
+  --weight-regular: 400;
+  --weight-data: 450;
+  --weight-medium: 520;
+  --weight-strong: 600;
+  --tracking-caps: 0.06em;
+  --measure-chat: 62ch;
+
+  /* Space · 4 pt */
+  --space-0-5: 0.125rem;
   --space-1: 0.25rem;
+  --space-1-5: 0.375rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
   --space-5: 1.25rem;
   --space-6: 1.5rem;
   --space-8: 2rem;
-  --page-gutter: clamp(1rem, 3vw, 2rem);
+  --space-10: 2.5rem;
+  --space-12: 3rem;
 
-  --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
-  --text-md: 1rem;
-  --text-lg: 1.125rem;
+  --gap-tight: var(--space-1);
+  --gap-control: var(--space-2);
+  --gap-group: var(--space-3);
+  --gap-section: var(--space-4);
+  --pad-panel: var(--space-4);
+  --pad-stage: var(--space-6);
 
+  /* Icons */
+  --icon-sm: 0.75rem;
+  --icon-md: 0.9375rem;
+  --icon-lg: 1.25rem;
+  --icon-stroke: 1.25;
+
+  /* Shape */
   --rule-hair: 1px;
+  --rule-focus: 2px;
+  --radius-xs: 0.25rem;
   --radius-sm: 0.375rem;
   --radius-md: 0.625rem;
   --radius-lg: 0.875rem;
   --radius-pill: 999px;
 
+  /* Layout */
+  --appbar-h: 3rem;
+  --tabs-h: 2.75rem;
+  --hit-min: 2.75rem;
+  --rail-min: 20rem;
+  --rail-default: 24rem;
+  --rail-max: 36rem;
+  --inspector-w: 18rem;
+  --toast-w: 22rem;
+  --sheet-ratio: 297 / 210;
+  /* Breakpoints (media queries cannot read custom properties; keep in sync with App.css):
+   * compact < 48rem (tabs) · regular ≥ 48rem (rail + canvas) · wide ≥ 64rem (denser canvas chrome) */
+
+  /* Z-order */
+  --z-stage-ui: 10;
+  --z-resizer: 20;
+  --z-appbar: 30;
+  --z-sheet: 40;
+  --z-toast: 50;
+
+  /* Motion */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-fast: 120ms;
-  --dur-normal: 180ms;
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --dur-long: 420ms;
+  --dur-pulse: 900ms;
+  --dur-progress: 1400ms;
+  --motion-distance: 1;
 }
 
+/* Page background per palette (outside the theme root). */
+html[data-palette='blueprint'] {
+  --color-canvas-light: oklch(97% 0.012 250);
+  --color-canvas-dark: oklch(18% 0.022 255);
+}
+
+html[data-palette='graphite'] {
+  --color-canvas-light: oklch(97% 0.006 85);
+  --color-canvas-dark: oklch(18% 0.006 70);
+}
+
+/* ── Semantic roles (resolve inside the Radix theme root) ──────── */
 .radix-themes {
   --default-font-family: var(--font-body);
   --heading-font-family: var(--font-display);
@@ -45,28 +118,63 @@
   --em-font-family: var(--font-body);
   --quote-font-family: var(--font-display);
 
-  --color-paper: var(--gray-2);
-  --color-paper-raised: var(--color-panel-solid);
-  --color-preview: var(--gray-3);
+  --color-canvas: var(--gray-2);
+  --color-surface: var(--color-panel-solid);
+  --color-raised: var(--color-panel-solid);
+  --color-stage: var(--gray-3);
+  --color-grid-dot: var(--gray-a5);
   --color-ink: var(--gray-12);
   --color-ink-muted: var(--gray-11);
+  --color-ink-faint: var(--gray-10);
   --color-rule: var(--gray-a5);
   --color-rule-strong: var(--gray-a7);
+  --color-hover: var(--gray-a3);
   --color-accent: var(--accent-11);
+  --color-accent-strong: var(--accent-9);
   --color-accent-soft: var(--accent-a3);
+  --color-accent-contrast: var(--accent-contrast);
   --color-focus: var(--focus-8);
+  --color-success: var(--grass-11);
+  --color-success-soft: var(--grass-a3);
+  --color-warning: var(--amber-11);
+  --color-warning-soft: var(--amber-a3);
   --color-danger: var(--red-11);
+  --color-danger-soft: var(--red-a3);
+  --color-bubble-user: var(--accent-a3);
+  --color-scrim: var(--black-a6);
 
   --color-pick-hover-fill: var(--accent-a4);
   --color-pick-selected-fill: var(--accent-a6);
   --color-pick-stroke: var(--accent-9);
   --color-sheet-filter: none;
 
-  --shadow-floating: 0 0.75rem 2rem -1.25rem var(--black-a7);
+  --shadow-1: 0 0 0 var(--rule-hair) var(--gray-a4), 0 0.25rem 0.75rem -0.375rem var(--black-a4);
+  --shadow-2: 0 0 0 var(--rule-hair) var(--gray-a5), 0 0.75rem 2rem -1rem var(--black-a6);
+  --shadow-3: 0 0 0 var(--rule-hair) var(--gray-a5), 0 1.25rem 3rem -1.25rem var(--black-a8);
+  --shadow-sheet: 0 0 0 var(--rule-hair) var(--gray-a6), 0 0.75rem 2rem -1.25rem var(--black-a6);
 }
 
 .radix-themes.dark {
+  --color-canvas: var(--gray-1);
+  --color-stage: var(--gray-2);
+  --color-grid-dot: var(--gray-a4);
   /* Render the white CAD sheet as a dimmed negative so dark mode is not a glare panel. */
   --color-sheet-filter: invert(0.9) hue-rotate(180deg);
-  --shadow-floating: 0 0.75rem 2rem -1rem var(--black-a11);
+  --shadow-1: 0 0 0 var(--rule-hair) var(--gray-a5), 0 0.25rem 0.75rem -0.25rem var(--black-a9);
+  --shadow-2: 0 0 0 var(--rule-hair) var(--gray-a6), 0 0.75rem 2rem -0.75rem var(--black-a10);
+  --shadow-3: 0 0 0 var(--rule-hair) var(--gray-a6), 0 1.25rem 3rem -1rem var(--black-a11);
+  --shadow-sheet: 0 0 0 var(--rule-hair) var(--gray-a6), 0 0.75rem 2rem -1rem var(--black-a10);
+}
+
+/* ── Reduced motion: spatial moves collapse to ≤150ms opacity crossfades ── */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-distance: 0;
+    --dur-micro: 0ms;
+    --dur-short: 150ms;
+    --dur-long: 150ms;
+    --dur-pulse: 150ms;
+    /* Functional progress keeps moving, slower. */
+    --dur-progress: 2800ms;
+  }
 }

@@ -31,11 +31,12 @@ Use fixture-backed FakeProvider for CI, with realistic tool-call sequences and f
 | Name | Input / output |
 |---|---|
 | get_drawing_state | No args or entity IDs; canonical snapshot/selected entities + locked constraints |
-| initialize_drawing | width_mm, height_mm; creates empty rectangular boundary only if no drawing exists |
+| initialize_drawing | width_mm, height_mm; creates empty rectangular boundary only if no drawing exists. Not registered in V0.1: blank plans are created by the project-create flow |
+| update_plan_rules | full plan rules (footprint, seat target, required rooms/fixtures/doors, optional geometry checks, note); resizes the boundary to the footprint and fails if the working copy breaks the new rules. Only when the user explicitly asks; never to make the model's own edit pass |
 | apply_operations | validated operations batch (see contract); atomic working-copy update, result IDs |
 | get_available_blocks | optional category; vetted fixed-size symbols with IDs and dimensions |
-| measure_geometry | entity IDs or points; deterministic distance, room area or bounds |
-| validate_drawing | current working copy; structured errors/warnings |
+| measure_geometry | entity ID or two points; deterministic distance, length or bounds. A room ID returns area, bounds, bounding walls by side, openings, fixture footprints, seats and free floor area |
+| validate_drawing | current working copy, or an optional operations batch dry-run against it (never applied, no correction round consumed); structured errors/warnings with measured extents and overshoot |
 | render_preview | current working copy; local preview reference and numeric summary; no external upload in V0.1 |
 
 Export and persistence are backend-controlled, not model-controlled. Tool result shape: {ok, data, issues:[{code,severity,entity_ids,message}]}. Model only proposes actions, never reads arbitrary files or accesses OS/network. Tool calls referencing unknown entities, out-of-range numbers, unsupported operations or unauthorized actions fail safely.

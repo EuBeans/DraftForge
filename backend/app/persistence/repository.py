@@ -4,7 +4,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import ForeignKey, String, Text, select, update
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, load_only, mapped_column
 
 from .database import Base, Database
 
@@ -20,6 +20,7 @@ class ProjectRow(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     inference_policy: Mapped[str] = mapped_column(String(20), nullable=False)
     active_revision_id: Mapped[str | None] = mapped_column(String(36))
+    history_tip_revision_id: Mapped[str | None] = mapped_column(String(36))
     active_run_id: Mapped[str | None] = mapped_column(String(36))
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
@@ -32,6 +33,7 @@ class RevisionRow(Base):
     parent_revision_id: Mapped[str | None] = mapped_column(ForeignKey("revisions.id"))
     drawing_json: Mapped[str] = mapped_column(Text, nullable=False)
     requirements_json: Mapped[str] = mapped_column(Text, nullable=False)
+    history_label: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
@@ -196,16 +198,18 @@ class Repository:
             draft.updated_at = now
             session.add(ProjectRow(
                 id=project_id, name=draft.name, inference_policy=draft.inference_policy,
-                active_revision_id=revision_id, active_run_id=None, created_at=now,
+                active_revision_id=revision_id, history_tip_revision_id=revision_id,
+                active_run_id=None, created_at=now,
             ))
             session.add(RevisionRow(
                 id=revision_id, project_id=project_id, parent_revision_id=None,
-                drawing_json=drawing_json, requirements_json=requirements_json, created_at=now,
+                drawing_json=drawing_json, requirements_json=requirements_json,
+                history_label="Starting plan", created_at=now,
             ))
             session.flush()
             session.add(MessageRow(
                 id=str(uuid4()), project_id=project_id, run_id=None, role="assistant",
-                content="Accepted the reviewed first-plan candidate as revision 01.", created_at=now,
+                content="Accepted the reviewed first-plan candidate as the starting drawing.", created_at=now,
             ))
         return self.get_project(project_id)  # type: ignore[return-value]
 
@@ -253,12 +257,14 @@ class Repository:
         with self.database.sessions.begin() as session:
             project = ProjectRow(
                 id=project_id, name=name, inference_policy=inference_policy,
-                active_revision_id=revision_id, active_run_id=None, created_at=now,
+                active_revision_id=revision_id, history_tip_revision_id=revision_id,
+                active_run_id=None, created_at=now,
             )
             session.add(project)
             session.add(RevisionRow(
                 id=revision_id, project_id=project_id, parent_revision_id=None,
-                drawing_json=drawing_json, requirements_json=requirements_json, created_at=now,
+                drawing_json=drawing_json, requirements_json=requirements_json,
+                history_label="Starting plan", created_at=now,
             ))
         return self.get_project(project_id)  # type: ignore[return-value]
 
@@ -320,6 +326,126 @@ class Repository:
                 "parent_revision_id": row.parent_revision_id,
                 "created_at": row.created_at,
             } for row in rows]
+
+    @staticmethod
+    def _history_path(session: Session, project: ProjectRow) -> list[RevisionRow]:
+        rows = session.scalars(
+            select(RevisionRow)
+            .options(load_only(
+                RevisionRow.id, RevisionRow.parent_revision_id,
+                RevisionRow.history_label, RevisionRow.created_at,
+            ))
+            .where(RevisionRow.project_id == project.id)
+        ).all()
+        by_id = {row.id: row for row in rows}
+        active = project.active_revision_id
+        if active is None:
+            if rows:
+                raise RuntimeError("history_inconsistent")
+            return []
+        if active not in by_id:
+            raise RuntimeError("history_inconsistent")
+
+        tip = project.history_tip_revision_id
+        if tip is None:
+            children: dict[str, list[str]] = {}
+            for row in rows:
+                if row.parent_revision_id:
+                    children.setdefault(row.parent_revision_id, []).append(row.id)
+            descendants = []
+            pending = [active]
+            seen = set()
+            while pending:
+                current = pending.pop()
+                if current in seen:
+                    raise RuntimeError("history_inconsistent")
+                seen.add(current)
+                descendants.append(by_id[current])
+                pending.extend(children.get(current, []))
+            leaves = [row for row in descendants if not children.get(row.id)]
+            tip = max(leaves, key=lambda row: (row.created_at, row.id)).id
+
+        path: list[RevisionRow] = []
+        seen = set()
+        while tip is not None:
+            if tip in seen or tip not in by_id:
+                raise RuntimeError("history_inconsistent")
+            seen.add(tip)
+            row = by_id[tip]
+            path.append(row)
+            tip = row.parent_revision_id
+        path.reverse()
+        if active not in {row.id for row in path}:
+            raise RuntimeError("history_inconsistent")
+        return path
+
+    def get_history(self, project_id: str) -> dict[str, Any]:
+        with self.database.sessions() as session:
+            project = session.get(ProjectRow, project_id)
+            if project is None:
+                raise LookupError("project_not_found")
+            path = self._history_path(session, project)
+            ai_ids = set(session.scalars(
+                select(RunRow.resulting_revision_id).where(
+                    RunRow.project_id == project_id,
+                    RunRow.status == "succeeded",
+                    RunRow.resulting_revision_id.is_not(None),
+                )
+            ).all())
+            return {
+                "current_id": project.active_revision_id,
+                "entries": [{
+                    "id": row.id,
+                    "label": row.history_label or (
+                        "Starting plan" if row.parent_revision_id is None
+                        else "AI change" if row.id in ai_ids
+                        else "Drawing edit"
+                    ),
+                    "created_at": row.created_at,
+                } for row in path],
+            }
+
+    def navigate_history(
+        self, project_id: str, entry_id: str, base_revision_id: str,
+    ) -> dict[str, Any]:
+        with self.database.sessions.begin() as session:
+            project = session.get(ProjectRow, project_id)
+            if project is None:
+                raise LookupError("project_not_found")
+            if project.active_run_id is not None:
+                raise RuntimeError("run_active")
+            if project.active_revision_id != base_revision_id:
+                raise RuntimeError("stale_revision")
+            path = self._history_path(session, project)
+            ids = [row.id for row in path]
+            if entry_id not in ids:
+                raise RuntimeError("history_changed")
+            current, target = ids.index(base_revision_id), ids.index(entry_id)
+            if target == current:
+                return self.get_project(project_id)  # type: ignore[return-value]
+            verb = "Undid" if target < current else "Redid"
+            changed = path[target + 1:current + 1] if target < current else path[current + 1:target + 1]
+            event = (
+                f"{verb}: {changed[0].history_label or 'Drawing edit'}" if len(changed) == 1
+                else f"{verb} {len(changed)} changes"
+            )
+            result = session.execute(
+                update(ProjectRow)
+                .where(
+                    ProjectRow.id == project_id,
+                    ProjectRow.active_revision_id == base_revision_id,
+                    ProjectRow.history_tip_revision_id == project.history_tip_revision_id,
+                    ProjectRow.active_run_id.is_(None),
+                )
+                .values(active_revision_id=entry_id, history_tip_revision_id=path[-1].id)
+            )
+            if result.rowcount != 1:
+                raise RuntimeError("stale_revision")
+            session.add(MessageRow(
+                id=str(uuid4()), project_id=project_id, run_id=None,
+                role="assistant", content=event, created_at=_now(),
+            ))
+        return self.get_project(project_id)  # type: ignore[return-value]
 
     def list_messages(self, project_id: str) -> list[dict[str, str | None]]:
         with self.database.sessions() as session:
@@ -427,13 +553,21 @@ class Repository:
             run.issues_json = json.dumps(issues, separators=(",", ":"))
             run.updated_at = now
             if status == "succeeded":
+                prompt = session.scalar(
+                    select(MessageRow.content).where(
+                        MessageRow.run_id == run_id, MessageRow.role == "user",
+                    )
+                )
+                request = " ".join(prompt.splitlines()[0].split())[:120] if prompt else ""
                 session.add(RevisionRow(
                     id=revision_id, project_id=run.project_id,
                     parent_revision_id=run.base_revision_id, drawing_json=drawing_json,
-                    requirements_json=requirements_json, created_at=now,
+                    requirements_json=requirements_json,
+                    history_label=f"AI: {request}" if request else "AI change", created_at=now,
                 ))
                 run.resulting_revision_id = revision_id
                 project.active_revision_id = revision_id
+                project.history_tip_revision_id = revision_id
             project.active_run_id = None
             session.add(MessageRow(
                 id=str(uuid4()),
@@ -472,30 +606,38 @@ class Repository:
                 RevisionRow.id == revision_id, RevisionRow.project_id == project_id,
             )) is None:
                 raise LookupError("revision_not_found")
+            ordered = session.scalars(
+                select(RevisionRow.id).where(RevisionRow.project_id == project_id)
+                .order_by(RevisionRow.created_at)
+            ).all()
+            label = f"Revision {ordered.index(revision_id) + 1:02d}"
             if project.active_run_id is not None:
                 raise RuntimeError("run_active")
             if project.active_revision_id != base_revision_id:
                 raise RuntimeError("stale_revision")
+            path = self._history_path(session, project)
+            tip = path[-1].id if revision_id in {row.id for row in path} else revision_id
             result = session.execute(
                 update(ProjectRow)
                 .where(
                     ProjectRow.id == project_id,
                     ProjectRow.active_revision_id == base_revision_id,
+                    ProjectRow.history_tip_revision_id == project.history_tip_revision_id,
                     ProjectRow.active_run_id.is_(None),
                 )
-                .values(active_revision_id=revision_id)
+                .values(active_revision_id=revision_id, history_tip_revision_id=tip)
             )
             if result.rowcount != 1:
                 raise RuntimeError("restore_conflict")
             session.add(MessageRow(
                 id=str(uuid4()), project_id=project_id, run_id=None,
-                role="assistant", content=f"Restored revision {revision_id}.", created_at=now,
+                role="assistant", content=f"Restored {label} as the active revision.", created_at=now,
             ))
         return self.get_project(project_id)  # type: ignore[return-value]
 
     def commit_manual_revision(
         self, *, project_id: str, base_revision_id: str, revision_id: str,
-        drawing_json: str, requirements_json: str, summary: str,
+        drawing_json: str, requirements_json: str, summary: str, history_label: str,
     ) -> dict[str, Any]:
         now = _now()
         with self.database.sessions.begin() as session:
@@ -513,7 +655,7 @@ class Repository:
                     ProjectRow.active_revision_id == base_revision_id,
                     ProjectRow.active_run_id.is_(None),
                 )
-                .values(active_revision_id=revision_id)
+                .values(active_revision_id=revision_id, history_tip_revision_id=revision_id)
             )
             if updated.rowcount != 1:
                 raise RuntimeError("stale_revision")
@@ -521,7 +663,7 @@ class Repository:
                 id=revision_id, project_id=project_id,
                 parent_revision_id=base_revision_id,
                 drawing_json=drawing_json, requirements_json=requirements_json,
-                created_at=now,
+                history_label=history_label, created_at=now,
             ))
             session.add(MessageRow(
                 id=str(uuid4()), project_id=project_id, run_id=None,

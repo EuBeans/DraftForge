@@ -79,7 +79,7 @@ uv run --offline --locked python -m app.cli run --input ../fixtures/restaurant-b
 
 # Cloud (only with written authorization; requires --allow-cloud on every command)
 export AI_PROVIDER=anthropic AI_MODEL=<verified-Claude-model-id> ANTHROPIC_API_KEY=<secret>
-# or: export AI_PROVIDER=openai AI_MODEL=<verified-OpenAI-model-id> OPENAI_API_KEY=<secret>
+# For OpenAI, see the direnv setup below.
 uv run --locked python -m app.cli provider-health --allow-cloud
 ```
 
@@ -138,6 +138,37 @@ set in the server environment. The OpenAI SDK still reads `OPENAI_ORG_ID`,
 `OPENAI_PROJECT_ID` and `OPENAI_LOG`; do not set `OPENAI_LOG` when prompts must
 stay out of logs.
 
+### OpenAI with direnv
+
+Install [direnv](https://direnv.net/docs/installation.html), then from the
+project root:
+
+```sh
+cp -n .envrc.example .envrc
+chmod 600 .envrc
+# Edit .envrc locally: uncomment OPENAI_API_KEY and replace the placeholder.
+direnv allow .
+```
+
+`.envrc` is Git-ignored; never commit or share your key. The example selects
+`gpt-4.1`; change `AI_MODEL` if your OpenAI account uses a different model.
+After each edit to `.envrc`, run `direnv allow .` again. For automatic loading
+when entering the directory, configure the
+[direnv shell hook](https://direnv.net/docs/hook.html).
+
+Start the backend with the approved environment (this also works without a
+shell hook):
+
+```sh
+cd backend
+direnv exec .. uv run --offline --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Restart an existing backend after changing the key. Configuring OpenAI does not
+authorize cloud inference: projects remain `LOCAL_ONLY` by default, and OpenAI
+requests require explicit `CLOUD_ALLOWED` project authorization. Authorized
+requests send the relevant prompts and drawing context to OpenAI.
+
 ## M3 local API
 
 The API persists projects, user/assistant messages, run outcomes and immutable
@@ -146,8 +177,10 @@ requirements payload and immediately validates and exports the initial revision.
 The project-create request accepts `inference_policy` (default `LOCAL_ONLY`),
 `drawing` and `requirements`; generation requires the current `base_revision_id`
 and a configured `provider_id`. A run returns `202` and can be polled at
-`GET /api/runs/{id}`. Use revision endpoints to inspect history, restore a
-previous revision, fetch its SVG preview, or download DXF/PDF. API responses
+`GET /api/runs/{id}`. Use `GET /api/projects/{id}/history` and
+`POST /api/projects/{id}/history/navigate` to navigate the saved drawing timeline.
+Revision endpoints remain available for fetching snapshots, previews and
+DXF/PDF, including snapshots from abandoned branches. API responses
 never contain provider credentials or client-selected filesystem paths.
 
 Start a single server process, bound to loopback:
@@ -195,29 +228,62 @@ development server proxies `/api` to `127.0.0.1:8000`; neither server should be
 bound to a network interface. With no `AI_PROVIDER` configured, the UI can
 create a project from local JSON, view its generated SVG, and download saved
 DXF/PDF files, but generation is unavailable. Configure a supported server-side
-provider to enable revisions. The UI lists only configured providers; cloud
+provider to enable AI changes. The UI lists only configured providers; cloud
 inference remains unavailable unless the project is explicitly created with
 cloud authorization. Cloud requests send prompt and drawing data to that
 provider.
 
 The workspace uses Radix Themes with light and dark modes (default: follow the
 system; the topbar menu overrides it and stores the choice in the browser).
-With the pointer button in the preview toolbar enabled, clicking a room, wall,
+With the Ask AI tool in the plan's tool rail active, clicking a room, wall,
 door, window or fixture on the active revision adds it as a chip to the chat
 composer. The IDs are sent as `references`; the API validates them and appends
 a factual description of each entity to the prompt the provider receives.
 
-New plans can also start from a natural-language brief. Clarifications and the
-validated SVG candidate remain in a separate draft until the user accepts it;
-acceptance creates revision 01. On saved plans, the property inspector edits
-supported fields of existing entities and saves each validated edit as a new
-revision. It is not a freeform CAD editor and does not add, delete or drag
-entities.
+New plans start as a **Blank plan** (a four-wall shell sized in metres, with
+presets), from a natural-language brief, or from imported JSON. Brief
+clarifications and the validated SVG candidate remain in a separate draft until
+the user accepts it; acceptance creates the starting drawing.
+
+The tool rail groups the canvas tools, each with a single-key shortcut:
+Move (V), Edit (E), Ask AI (A); Wall (W), Room (R), Door (D), Window (N);
+Box (B), Round (O), Library (L); Measure (M), Note (T) and Exact (typed
+coordinates). Walls are drawn with two clicks (axis-locked and snapped); Room
+clicks inside an enclosed space and asks for a name; Door/Window click on a
+wall to insert a 900/1200 mm opening; Box/Round drag a shape and name it as a
+custom fixture; Library places approved catalog fixtures. Esc cancels, then
+returns to Move. Move drags fixtures and slides openings along their host
+walls; Edit exposes typed properties (including opening widths) and a
+validated delete action. Selecting an item shows resize handles: drag them to
+resize custom fixtures (boxes and rounds), rooms (their name label stays
+centred), door/window widths, and wall or dimension ends (walls keep their
+axis and hosted openings stay put). Sizes snap to 10 mm; hold Alt for free
+sizing, or focus a handle and use the arrow keys (Shift for 100 mm). Catalog
+fixtures keep their catalog size. In Edit mode with nothing selected, the sheet
+shows footprint handles on its east and north edges (the origin stays at the
+south-west corner); dragging stops at the outer wall faces.
+
+**Rules** (above the canvas) opens the plan rules: footprint width/depth, an
+optional exact seat count, required rooms, fixtures and doors (add or remove),
+and optional geometry checks — fixtures may not overlap, stay clear of walls,
+stay inside their room; rooms may not overlap; rooms stay clear of walls (off
+by default, so partitions can be drawn inside a room). Wall axis/bounds,
+opening fit and duplicate-id checks always apply. Saving validates the current
+drawing against the new rules and adds an undoable step. The AI can change the
+same rules with its `update_plan_rules` tool, but only when explicitly asked.
+Dimensions remain independent annotations with
+editable endpoints and offset. Door/window height is not modeled in this 2D
+plan. Every successful edit is validated and saved; this is not a freeform CAD
+editor.
 
 The file picker reads JSON in the browser and submits the parsed payload to the
-local API; it never sends the selected filesystem path. Previewing a historical
-revision does not change the active revision; restoration is explicit. Exports
-are available only for saved revisions.
+local API; it never sends the selected filesystem path. Use **Undo** or **Redo**
+to immediately activate a saved drawing. Every edit, Undo and Redo is logged as
+a one-line event in the chat thread; consecutive events collapse into one row.
+Ctrl/Cmd+Z undoes; Ctrl/Cmd+Shift+Z or Ctrl+Y redoes, without overriding native
+editing shortcuts in text fields. A new edit after Undo clears Redo; earlier
+snapshots and their exports remain stored. History survives restarts, and
+exports follow the active drawing.
 
 Frontend checks:
 

@@ -48,7 +48,9 @@ Geometry conventions (millimetres, origin at the boundary's lower-left corner):
 - requirements.seat_count must equal the sum of seat counts of placed blocks.
   table_4 already includes its four chairs; never add separate chairs around it.
 - Blocks are placed by footprint centre, must sit inside their room and must not
-  overlap walls or other blocks. Use only these approved block_id values:
+  overlap walls or other blocks. If submit_plan returns issues, each one reports
+  measured extents and overshoot in mm; move or resize exactly the named entities
+  by those amounts and resubmit the full plan. Use only these approved block_id values:
 {catalog}"""
 
 

@@ -13,6 +13,8 @@ export interface ProjectMessage {
   role: 'user' | 'assistant' | string
   content: string
   created_at: string
+  /** Null for workspace events (accept, restore, manual edit); absent in older payloads. */
+  run_id?: string | null
 }
 
 export interface RunIssue {
@@ -46,11 +48,15 @@ export interface ProjectDetail extends ProjectSummary {
   messages: ProjectMessage[]
 }
 
-export interface Revision {
+export interface HistoryEntry {
   id: string
-  project_id: string
-  parent_revision_id: string | null
+  label: string
   created_at: string
+}
+
+export interface DrawingHistory {
+  current_id: string | null
+  entries: HistoryEntry[]
 }
 
 export interface ProviderProfile {
@@ -92,6 +98,7 @@ export interface Drawing {
   doors: Door[]
   windows: Window[]
   blocks: Block[]
+  custom_fixtures: CustomFixture[]
   annotations: Annotation[]
   dimensions: Dimension[]
 }
@@ -104,6 +111,16 @@ export interface Requirements {
   required_block_ids: string[]
   required_door_ids: string[]
   note: string
+  checks?: PlanChecks
+}
+
+/** Optional geometry checks a project can switch off; structural invariants always run. */
+export interface PlanChecks {
+  rooms_clear_of_walls: boolean
+  rooms_clear_of_each_other: boolean
+  fixtures_inside_rooms: boolean
+  fixtures_clear_of_walls: boolean
+  fixtures_clear_of_each_other: boolean
 }
 
 interface Entity {
@@ -139,7 +156,28 @@ export interface Block extends Entity {
   block_id: string
   position: [number, number]
   rotation_deg: 0 | 90 | 180 | 270
+  room_id?: string | null
+}
+
+export interface CustomFixture extends Entity {
+  name: string
+  category: 'furniture' | 'equipment'
+  width_mm: number
+  depth_mm: number
+  position: [number, number]
+  rotation_deg: 0 | 90 | 180 | 270
   room_id?: string
+  /** Omitted means rectangle. A circle uses width_mm (= depth_mm) as its diameter. */
+  shape?: 'rectangle' | 'circle'
+}
+
+export interface CatalogBlock {
+  id: string
+  category: 'furniture' | 'equipment'
+  width_mm: number
+  height_mm: number
+  seat_count: number
+  description: string
 }
 
 export interface Annotation extends Entity {
@@ -153,7 +191,7 @@ export interface Dimension extends Entity {
   offset_mm: number
 }
 
-export type EditableEntity = Wall | Room | Door | Window | Block | Annotation | Dimension
+export type EditableEntity = Wall | Room | Door | Window | Block | CustomFixture | Annotation | Dimension
 
 export interface PlanCandidate {
   drawing: Drawing
@@ -181,14 +219,24 @@ export interface RevisionState {
   requirements: Requirements
 }
 
-export type ManualOperation =
-  | { action: 'update'; entity_type: 'wall'; entity: Wall }
-  | { action: 'update'; entity_type: 'room'; entity: Room }
-  | { action: 'update'; entity_type: 'door'; entity: Door }
-  | { action: 'update'; entity_type: 'window'; entity: Window }
-  | { action: 'update'; entity_type: 'block'; entity: Block }
-  | { action: 'update'; entity_type: 'annotation'; entity: Annotation }
-  | { action: 'update'; entity_type: 'dimension'; entity: Dimension }
+export type EditableEntityByKind = {
+  wall: Wall
+  room: Room
+  door: Door
+  window: Window
+  block: Block
+  custom_fixture: CustomFixture
+  annotation: Annotation
+  dimension: Dimension
+}
+
+export type EditableKind = keyof EditableEntityByKind
+export type ManualOperation = {
+  [K in EditableKind]:
+    | { action: 'create'; entity_type: K; entity: EditableEntityByKind[K] }
+    | { action: 'update'; entity_type: K; entity: EditableEntityByKind[K] }
+    | { action: 'delete'; entity_type: K; id: string }
+}[EditableKind]
 
 export interface GenerateRequest {
   prompt: string
@@ -197,7 +245,7 @@ export interface GenerateRequest {
   references?: string[]
 }
 
-export type SelectableKind = 'room' | 'wall' | 'door' | 'window' | 'block'
+export type SelectableKind = EditableKind
 
 export type SvgPoint = [number, number]
 
@@ -212,6 +260,7 @@ export interface SelectableEntity {
 export interface SelectionMap {
   revision_id: string
   view_box: [number, number]
+  model_to_svg: [number, number, number, number, number, number]
   entities: SelectableEntity[]
 }
 

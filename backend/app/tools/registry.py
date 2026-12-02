@@ -5,20 +5,30 @@ from tempfile import TemporaryDirectory
 from typing import Literal, Self
 
 from ezdxf.lldxf.const import DXFError
-from pydantic import model_validator
+from pydantic import Field, model_validator
+from shapely.geometry import box
+from shapely.ops import unary_union
 
 from ..cad.blocks import catalog as load_catalog
 from ..cad.exporter import export
-from ..domain.drawing import Drawing, Requirements
-from ..domain.entities import Model, TYPES
-from ..domain.operations import Batch, working_copy
-from ..geometry.spatial import footprint
+from ..domain.drawing import Drawing, Requirements, with_footprint
+from ..domain.entities import Model, Room, TYPES
+from ..domain.operations import Batch, Operation, working_copy
+from ..geometry.spatial import TOL, custom_fixture_footprint, footprint
+from ..geometry.walls import on_wall, wall_pieces
 from ..llm.base import ToolCall, ToolDefinition, ToolResult
 from ..validation.validator import InvalidDrawing, Issue, validate
 
 
 class NoArgs(Model):
     pass
+
+
+class ValidateInput(Model):
+    operations: list[Operation] | None = Field(
+        default=None, min_length=1, max_length=100,
+        description="Optional dry-run batch, same shape as apply_operations; never applied.",
+    )
 
 
 class MeasureInput(Model):
@@ -51,12 +61,48 @@ class ToolRegistry:
         self.requirements = requirements
         self.catalog = load_catalog()
         self.definitions = [
-            self._definition("get_drawing_state", "Return the current canonical drawing and locked requirements.", NoArgs),
-            self._definition("apply_operations", "Apply an atomic typed batch and accept it only if final geometry validates.", Batch),
-            self._definition("get_available_blocks", "List fixed-size approved furniture/equipment symbols.", BlocksInput),
-            self._definition("measure_geometry", "Measure a straight-line distance or a named entity.", MeasureInput),
-            self._definition("validate_drawing", "Run deterministic final geometry and locked-requirement checks.", NoArgs),
+            self._definition("get_drawing_state", "Return the current canonical drawing and plan rules (requirements).", NoArgs),
+            self._definition(
+                "apply_operations",
+                "Apply an atomic typed batch; accepted only if the final geometry validates. An update "
+                "replaces the whole entity, so send every field. Supports catalog blocks and named "
+                "custom_fixture entities with explicit width_mm and depth_mm (shape rectangle, or circle "
+                "with width_mm equal to depth_mm as the diameter). Dimensions "
+                "are independent annotations whose measured value comes from their endpoints. On "
+                "failure nothing changes and each issue reports measured extents and overshoot.",
+                Batch,
+            ),
+            self._definition(
+                "get_available_blocks",
+                "List fixed-size approved furniture/equipment symbols. For a one-off rectangular or round "
+                "fixture with user-provided dimensions, create a custom_fixture operation instead.",
+                BlocksInput,
+            ),
+            self._definition(
+                "measure_geometry",
+                "Measure two points, or an entity by ID: wall length, opening width, fixture bounds or "
+                "dimension length. A room ID returns its bounds, bounding walls by side, openings, "
+                    "catalog/custom fixture footprints, seats and free floor area. A custom fixture "
+                    "measurement includes its width and depth.",
+                MeasureInput,
+            ),
+            self._definition(
+                "validate_drawing",
+                "Run deterministic geometry and plan-rule checks on the current drawing. Pass "
+                "optional operations to dry-run them (for example, test a fixture position) without "
+                "applying anything.",
+                ValidateInput,
+            ),
             self._definition("render_preview", "Render and audit a temporary local DXF/SVG/PDF preview.", NoArgs),
+            self._definition(
+                "update_plan_rules",
+                "Replace the plan rules (requirements) only when the user explicitly asks to change "
+                "the footprint, seat count, required rooms/blocks/doors or the optional checks. Send "
+                "the complete requirements object from get_drawing_state with your changes. width_mm "
+                "and height_mm also resize the drawing boundary (origin stays at 0,0). Accepted only "
+                "if the current drawing validates under the new rules.",
+                Requirements,
+            ),
         ]
         self._dispatch = {
             "get_drawing_state": self._get_drawing_state,
@@ -65,6 +111,7 @@ class ToolRegistry:
             "measure_geometry": self._measure_geometry,
             "validate_drawing": self._validate_drawing,
             "render_preview": self._render_preview,
+            "update_plan_rules": self._update_plan_rules,
         }
 
     @staticmethod
@@ -90,7 +137,11 @@ class ToolRegistry:
             )
         except (ValueError, TypeError, DXFError) as exc:
             return self._error(call, "input", str(exc))
-        return ToolResult(call_id=call.id, payload={"ok": True, "data": payload, "issues": []})
+        issues: list[Issue] = []
+        if isinstance(payload, tuple):
+            payload, issues = payload
+        return ToolResult(call_id=call.id, payload={
+            "ok": True, "data": payload, "issues": [i.model_dump() for i in issues]})
 
     @staticmethod
     def _error(call: ToolCall, category: str, message: str) -> ToolResult:
@@ -140,19 +191,101 @@ class ToolRegistry:
             if kind in ("door", "window"):
                 return {"kind": "opening_width", "value_mm": entity.width_mm}
             if kind == "room":
-                return {"kind": "area", "value_mm2":
-                        (entity.max[0] - entity.min[0]) * (entity.max[1] - entity.min[1])}
+                return self._room_summary(entity)
             if kind == "block":
                 rect = footprint(entity, self.catalog[entity.block_id])
                 return {"kind": "bounds", "value_mm": list(rect.bounds)}
+            if kind == "custom_fixture":
+                rect = custom_fixture_footprint(entity)
+                return {
+                    "kind": "custom_fixture",
+                    "name": entity.name,
+                    "shape": entity.shape,
+                    "width_mm": entity.width_mm,
+                    "depth_mm": entity.depth_mm,
+                    "bounds_mm": list(rect.bounds),
+                }
             if kind == "dimension":
                 return {"kind": "length", "value_mm": dist(entity.start, entity.end)}
         raise ValueError(f"Unknown measurable entity: {measure.entity_id}")
 
+    def _room_summary(self, room: Room):
+        shape = box(*room.min, *room.max)
+        x0, y0, x1, y1 = shape.bounds
+        walls = []
+        for wall in self.drawing.walls:
+            solid, = wall_pieces(wall, self.drawing, cut=False)
+            if solid.distance(shape) > TOL:
+                continue
+            u0, v0, u1, v1 = solid.bounds
+            shared_x = min(u1, x1) - max(u0, x0)
+            shared_y = min(v1, y1) - max(v0, y0)
+            side = ("south" if v1 <= y0 + TOL else "north" if v0 >= y1 - TOL
+                    else "west" if u1 <= x0 + TOL else "east" if u0 >= x1 - TOL else "inside")
+            # Walls that only touch a corner do not bound the room.
+            if (side in ("south", "north") and shared_x <= TOL) or (
+                    side in ("west", "east") and shared_y <= TOL):
+                continue
+            walls.append({"id": wall.id, "side": side, "thickness_mm": wall.thickness_mm})
+        hosts = {w.id: w for w in self.drawing.walls if any(item["id"] == w.id for item in walls)}
+        openings = []
+        for kind, items in (("door", self.drawing.doors), ("window", self.drawing.windows)):
+            for opening in items:
+                wall = hosts.get(opening.wall_id)
+                if wall is None:
+                    continue
+                half = wall.thickness_mm / 2
+                p = on_wall(wall, opening.offset_mm, -half)
+                q = on_wall(wall, opening.offset_mm + opening.width_mm, half)
+                gap = box(min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1]))
+                if gap.distance(shape) <= TOL:
+                    openings.append({"id": opening.id, "type": kind, "wall_id": wall.id,
+                                     "offset_mm": opening.offset_mm, "width_mm": opening.width_mm,
+                                     "bounds_mm": list(gap.bounds)})
+        fixtures, shapes, seats = [], [], 0
+        for block in self.drawing.blocks:
+            spec = self.catalog.get(block.block_id)
+            if spec is None:
+                continue
+            rect = footprint(block, spec)
+            if block.room_id != room.id and not shape.buffer(TOL).covers(rect):
+                continue
+            fixtures.append({"id": block.id, "block_id": block.block_id,
+                             "position": list(block.position), "rotation_deg": block.rotation_deg,
+                             "bounds_mm": list(rect.bounds), "seat_count": spec.seat_count})
+            shapes.append(rect)
+            seats += spec.seat_count
+        for fixture in self.drawing.custom_fixtures:
+            rect = custom_fixture_footprint(fixture)
+            if fixture.room_id != room.id and not shape.buffer(TOL).covers(rect):
+                continue
+            fixtures.append({
+                "id": fixture.id, "name": fixture.name, "category": fixture.category,
+                "position": list(fixture.position), "rotation_deg": fixture.rotation_deg,
+                "shape": fixture.shape, "width_mm": fixture.width_mm, "depth_mm": fixture.depth_mm,
+                "bounds_mm": list(rect.bounds), "seat_count": 0,
+            })
+            shapes.append(rect)
+        occupied = unary_union(shapes).intersection(shape).area if shapes else 0.0
+        return {
+            "kind": "area", "value_mm2": shape.area,
+            "room": {"id": room.id, "name": room.name, "bounds_mm": [x0, y0, x1, y1],
+                     "width_mm": x1 - x0, "depth_mm": y1 - y0},
+            "walls": walls, "openings": openings, "fixtures": fixtures, "seat_count": seats,
+            "fixture_area_mm2": occupied, "free_area_mm2": shape.area - occupied,
+        }
+
     def _validate_drawing(self, args):
-        NoArgs.model_validate_json(json.dumps(args))
-        validate(self.drawing, self.requirements, self.catalog)
-        return {"valid": True}
+        options = ValidateInput.model_validate_json(json.dumps(args))
+        if options.operations is None:
+            validate(self.drawing, self.requirements, self.catalog)
+            return {"valid": True}
+        candidate = working_copy(self.drawing, Batch(operations=options.operations))
+        try:
+            validate(candidate, self.requirements, self.catalog)
+        except InvalidDrawing as exc:
+            return {"valid": False, "dry_run": True}, exc.issues
+        return {"valid": True, "dry_run": True}
 
     def _render_preview(self, args):
         NoArgs.model_validate_json(json.dumps(args))
@@ -161,3 +294,10 @@ class ToolRegistry:
         return {"rendered": True, "bounds_mm": [
             self.drawing.boundary.width_mm, self.drawing.boundary.height_mm
         ]}
+
+    def _update_plan_rules(self, args):
+        requirements = Requirements.model_validate_json(json.dumps(args))
+        candidate = with_footprint(self.drawing, requirements)
+        validate(candidate, requirements, self.catalog)
+        self.drawing, self.requirements = candidate, requirements
+        return {"requirements": requirements.model_dump(mode="json")}

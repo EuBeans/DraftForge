@@ -8,7 +8,7 @@ from ..domain.drawing import Drawing
 from ..domain.entities import Symbol
 from ..geometry.openings import door_geometry
 from ..geometry.walls import on_wall, wall_pieces
-from .blocks import define_symbol
+from .blocks import define_symbol, rectangle
 from .dimensions import add_dimensions
 
 NOTE = "PRELIMINARY — NOT FOR CONSTRUCTION"
@@ -44,6 +44,19 @@ def build(d: Drawing, catalog: dict[str, Symbol]):
     for b in d.blocks:
         layer = "A-FURN" if catalog[b.block_id].category == "furniture" else "A-EQPM"
         space.add_blockref(b.block_id, b.position, dxfattribs={"rotation": b.rotation_deg, "layer": layer})
+    for index, fixture in enumerate(d.custom_fixtures, start=1):
+        symbol_id = f"DF_CUSTOM_FIXTURE_{index:03d}"
+        symbol = doc.blocks.new(symbol_id)
+        if fixture.shape == "circle":
+            symbol.add_circle((0, 0), fixture.width_mm / 2)
+        else:
+            rectangle(symbol, -fixture.width_mm / 2, -fixture.depth_mm / 2,
+                      fixture.width_mm, fixture.depth_mm)
+        layer = "A-FURN" if fixture.category == "furniture" else "A-EQPM"
+        space.add_blockref(
+            symbol_id, fixture.position,
+            dxfattribs={"rotation": fixture.rotation_deg, "layer": layer},
+        )
     for a in d.annotations:
         space.add_text(a.text, dxfattribs={"layer": "A-ANNO", "height": 135}).set_placement(
             a.position, align=TextEntityAlignment.MIDDLE_CENTER)

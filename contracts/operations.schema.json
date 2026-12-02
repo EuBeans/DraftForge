@@ -77,6 +77,67 @@
                 "const": "create"
               },
               "entity_type": {
+                "const": "custom_fixture"
+              },
+              "entity": {
+                "$ref": "#/$defs/custom_fixture"
+              }
+            },
+            "required": [
+              "action",
+              "entity_type",
+              "entity"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "update"
+              },
+              "entity_type": {
+                "const": "custom_fixture"
+              },
+              "entity": {
+                "$ref": "#/$defs/custom_fixture"
+              }
+            },
+            "required": [
+              "action",
+              "entity_type",
+              "entity"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "delete"
+              },
+              "entity_type": {
+                "const": "custom_fixture"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              }
+            },
+            "required": [
+              "action",
+              "entity_type",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "create"
+              },
+              "entity_type": {
                 "const": "room"
               },
               "entity": {
@@ -633,6 +694,64 @@
       "required": [
         "id",
         "block_id",
+        "position",
+        "rotation_deg"
+      ],
+      "additionalProperties": false
+    },
+    "custom_fixture": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "enum": ["furniture", "equipment"]
+        },
+        "width_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000000
+        },
+        "depth_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000000
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -1000000,
+            "maximum": 1000000
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "rotation_deg": {
+          "enum": [0, 90, 180, 270]
+        },
+        "room_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+        },
+        "shape": {
+          "enum": ["rectangle", "circle"],
+          "default": "rectangle"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "width_mm",
+        "depth_mm",
         "position",
         "rotation_deg"
       ],

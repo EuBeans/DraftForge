@@ -1,6 +1,6 @@
 """Selectable entity outlines projected into the SVG preview's viewBox coordinates."""
 
-from math import cos, radians, sin
+from math import cos, pi, radians, sin
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -9,8 +9,9 @@ from ezdxf.math import Matrix44
 from shapely.geometry import box
 
 from ..domain.drawing import Drawing
-from ..domain.entities import Symbol
+from ..domain.entities import CustomFixture, Symbol
 from ..geometry.openings import door_geometry
+from ..geometry.spatial import custom_fixture_footprint
 from ..geometry.walls import on_wall, wall_pieces
 from .exporter import render_preview
 
@@ -40,6 +41,39 @@ def _block(block, spec: Symbol) -> Outline:
             for u, v in corners]
 
 
+def _custom_fixture(fixture: CustomFixture) -> Outline:
+    if fixture.shape == "circle":
+        x, y = fixture.position
+        radius = fixture.width_mm / 2
+        return [(x + radius * cos(2 * pi * i / 32), y + radius * sin(2 * pi * i / 32))
+                for i in range(32)]
+    rect = custom_fixture_footprint(fixture)
+    x0, y0, x1, y1 = rect.bounds
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def _annotation(annotation) -> Outline:
+    x, y = annotation.position
+    half_height = 135 / 2
+    half_width = max(135, len(annotation.text) * 135 * 0.6) / 2
+    return [(x - half_width, y - half_height), (x + half_width, y - half_height),
+            (x + half_width, y + half_height), (x - half_width, y + half_height)]
+
+
+def _dimension(dimension) -> Outline:
+    start, end = dimension.start, dimension.end
+    length = ((end[0] - start[0]) ** 2 + (end[1] - start[1]) ** 2) ** 0.5
+    if not length:
+        return []
+    normal = (-(end[1] - start[1]) / length, (end[0] - start[0]) / length)
+    offset = (normal[0] * dimension.offset_mm, normal[1] * dimension.offset_mm)
+    points = [(start[0] + offset[0], start[1] + offset[1]),
+              (end[0] + offset[0], end[1] + offset[1])]
+    bounds = box(min(p[0] for p in points) - 150, min(p[1] for p in points) - 150,
+                 max(p[0] for p in points) + 150, max(p[1] for p in points) + 150)
+    return list(bounds.exterior.coords)[:-1]
+
+
 def model_outlines(d: Drawing, catalog: dict[str, Symbol]) -> list[dict]:
     walls = {w.id: w for w in d.walls}
     entities: list[dict] = []
@@ -63,6 +97,15 @@ def model_outlines(d: Drawing, catalog: dict[str, Symbol]) -> list[dict]:
     for block in d.blocks:
         entities.append({"id": block.id, "kind": "block", "label": block.block_id,
                          "outline": _block(block, catalog[block.block_id])})
+    for fixture in d.custom_fixtures:
+        entities.append({"id": fixture.id, "kind": "custom_fixture", "label": fixture.name,
+                         "outline": _custom_fixture(fixture)})
+    for annotation in d.annotations:
+        entities.append({"id": annotation.id, "kind": "annotation", "label": annotation.text,
+                         "outline": _annotation(annotation)})
+    for dimension in d.dimensions:
+        entities.append({"id": dimension.id, "kind": "dimension", "label": dimension.id,
+                         "outline": _dimension(dimension)})
     return entities
 
 
@@ -76,10 +119,17 @@ def selection_map(d: Drawing, catalog: dict[str, Symbol], dxf_path: Path) -> dic
         return [[round(p.x, 1), round(p.y, 1)] for p in m.transform_vertices((x, y, 0)
                                                                               for x, y in points)]
 
+    origin, unit_x, unit_y = matrix.transform_vertices(((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    model_to_svg = [
+        unit_x.x - origin.x, unit_x.y - origin.y,
+        unit_y.x - origin.x, unit_y.y - origin.y,
+        origin.x, origin.y,
+    ]
+
     entities = []
     for entity in model_outlines(d, catalog):
         projected = {**entity, "outline": project(entity["outline"], matrix)}
         if "opening" in entity:
             projected["opening"] = project(entity["opening"], matrix)
         entities.append(projected)
-    return {"view_box": [width, height], "entities": entities}
+    return {"view_box": [width, height], "model_to_svg": model_to_svg, "entities": entities}

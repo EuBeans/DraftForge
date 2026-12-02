@@ -1,16 +1,25 @@
 from shapely.geometry import box
 
-from ..domain.entities import Block, Symbol
+from ..domain.entities import Block, CustomFixture, Symbol
 
 TOL = 0.1  # mm
 
 
-def footprint(b: Block, spec: Symbol):
-    width, height = spec.width_mm, spec.height_mm
-    if b.rotation_deg in (90, 270):
+def rectangular_footprint(position, width: float, height: float, rotation_deg: int):
+    if rotation_deg in (90, 270):
         width, height = height, width
-    x, y = b.position
+    x, y = position
     return box(x - width / 2, y - height / 2, x + width / 2, y + height / 2)
+
+
+def footprint(b: Block, spec: Symbol):
+    return rectangular_footprint(b.position, spec.width_mm, spec.height_mm, b.rotation_deg)
+
+
+def custom_fixture_footprint(fixture: CustomFixture):
+    return rectangular_footprint(
+        fixture.position, fixture.width_mm, fixture.depth_mm, fixture.rotation_deg,
+    )
 
 
 def overlap(a, b) -> bool:

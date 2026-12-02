@@ -29,6 +29,19 @@ class Database:
         from . import repository
 
         Base.metadata.create_all(self.engine)
+        with self.engine.begin() as connection:
+            project_columns = {
+                row[1] for row in connection.exec_driver_sql("PRAGMA table_info(projects)")
+            }
+            if "history_tip_revision_id" not in project_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE projects ADD COLUMN history_tip_revision_id VARCHAR(36)"
+                )
+            revision_columns = {
+                row[1] for row in connection.exec_driver_sql("PRAGMA table_info(revisions)")
+            }
+            if "history_label" not in revision_columns:
+                connection.exec_driver_sql("ALTER TABLE revisions ADD COLUMN history_label TEXT")
 
     def dispose(self) -> None:
         self.engine.dispose()

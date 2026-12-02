@@ -13,7 +13,7 @@ function useElapsedSeconds() {
 const formatElapsed = (seconds: number) =>
   seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`
 
-/** Indeterminate progress: the provider reports no step-level progress, so no percentage is shown. */
+/** Indeterminate progress: providers report no step-level progress, so no percentage is shown. */
 export function WorkProgress({ label, detail }: { label: string; detail?: string }) {
   const elapsed = useElapsedSeconds()
   return (

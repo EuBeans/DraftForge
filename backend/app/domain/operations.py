@@ -1,16 +1,37 @@
 import json
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from .drawing import Drawing
-from .entities import Annotation, Block, Dimension, Door, Id, Kind, Model, Room, TYPES, Wall, Window
+from .entities import (
+    Annotation, Block, CustomFixture, Dimension, Door, Id, Kind, Model, Room, TYPES, Wall, Window,
+)
 
 
 class Put(Model):
     action: Literal["create", "update"]
     entity_type: Kind
-    entity: Wall | Room | Door | Window | Block | Annotation | Dimension
+    entity: Wall | Room | Door | Window | Block | CustomFixture | Annotation | Dimension
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_declared_kind(cls, data):
+        # Validate against the declared type so errors name only that type's fields.
+        if not isinstance(data, dict) or not isinstance(data.get("entity"), dict):
+            return data
+        model = TYPES.get(data.get("entity_type"))
+        if model is None:
+            return data
+        try:
+            entity = model.model_validate_json(json.dumps(data["entity"]))
+        except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(str(part) for part in error['loc']) or 'entity'}: {error['msg']}"
+                for error in exc.errors()
+            )
+            raise ValueError(f"invalid {data['entity_type']} entity: {problems}") from None
+        return {**data, "entity": entity}
 
     @model_validator(mode="after")
     def check_kind(self) -> Self:
@@ -25,10 +46,11 @@ class Delete(Model):
     id: Id
 
 
+Operation = Annotated[Put | Delete, Field(discriminator="action")]
+
+
 class Batch(Model):
-    operations: list[Annotated[Put | Delete, Field(discriminator="action")]] = Field(
-        min_length=1, max_length=100
-    )
+    operations: list[Operation] = Field(min_length=1, max_length=100)
 
 
 def working_copy(base: Drawing, batch: Batch) -> Drawing:

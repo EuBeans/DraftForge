@@ -25,15 +25,36 @@ from ..validation.validator import InvalidDrawing, Issue, validate
 
 SYSTEM_PROMPT = """You propose bounded edits to a preliminary 2D building floor plan.
 Use only the supplied deterministic tools. Never invent measurements or claim
-regulatory compliance. Correct validation errors using the locked requirements.
+regulatory compliance. Correct validation errors using the plan rules.
 Do not assume the plan is for a restaurant; honor the user's stated building use.
 The backend, not your message, decides whether a drawing is valid.
-Start with get_drawing_state. Locked requirements (footprint, seat_count, required
-rooms, blocks and doors) cannot be changed by an edit. If the request conflicts with
-them, for example adding seats when seat_count is fixed, do not apply operations;
-reply in plain text explaining the conflict. Otherwise reply in plain text only after
-apply_operations has succeeded. Never reply that no change is needed: the user asked
-for one, so either apply it or name the locked requirement that blocks it."""
+Start with get_drawing_state. The requirements are the user's plan rules (footprint,
+seat_count, required rooms, blocks and doors, optional checks). Change them with
+update_plan_rules only when the user explicitly asks to change a rule or the footprint;
+never relax a rule just to make your own edit pass. If a request conflicts with a rule
+the user did not ask to change, for example adding seats when seat_count is fixed, do
+not apply operations; reply in plain text naming the rule, which the user can change.
+Otherwise reply in plain text only after apply_operations or update_plan_rules has
+succeeded. Never reply that no change is needed: the user asked for one, so either
+apply it or name the rule that blocks it.
+
+Tool workflow: for edits inside a room, call measure_geometry with the room ID to get
+its bounds, bounding walls, openings, fixture footprints and free area. Check block
+sizes with get_available_blocks. For a one-off fixture, use a custom_fixture entity
+with an explicit name, furniture/equipment category, width_mm, depth_mm, position, and
+quarter-turn rotation; it does not need a catalog block_id. Set shape to "circle" for a
+round fixture, with width_mm equal to depth_mm as its diameter (default "rectangle").
+Dimensions are independent annotations: start/end points determine the displayed
+measurement, and changing a wall or opening does not move its dimensions automatically.
+If an edit affects a dimension, update its endpoints in the same batch or ask before
+making a material assumption. Doors and windows have 2D opening width and wall offset;
+their height is not represented in this floor-plan model.
+
+When unsure of a position, call validate_drawing with the proposed operations as a dry
+run before applying them. An update replaces the whole entity, so include every field.
+apply_operations is atomic: if it fails, nothing changed, and each issue reports
+measured extents and overshoot in mm. Shift the geometry by exactly those amounts,
+then retry."""
 
 TOOL_NUDGE = ("Your last reply contained no valid tool call. Call the provided tools "
               "using the native function-calling format, or explain in plain text why "
@@ -187,7 +208,7 @@ class RunCoordinator:
             calls = [block for block in response.content if isinstance(block, ToolCall)]
             messages.append(Message(role="assistant", content=response.content))
             if not calls:
-                if tools.drawing == drawing:
+                if tools.drawing == drawing and tools.requirements == requirements:
                     leaked = "<tool_call>" in text or "<function" in text or text.startswith(("```", "{"))
                     if nudges == 0 or (leaked and nudges < MAX_TOOL_NUDGES):
                         # Local models sometimes emit tool calls as unparsed text; retry with a forced call.
@@ -201,9 +222,9 @@ class RunCoordinator:
                         summary = f"{summary}: {text}"
                     return result(RunStatus.UNSUPPORTED, summary)
                 try:
-                    validate(tools.drawing, requirements, symbols)
+                    validate(tools.drawing, tools.requirements, symbols)
                     publish_bundle(
-                        tools.drawing, requirements, symbols, output_dir,
+                        tools.drawing, tools.requirements, symbols, output_dir,
                         before_publish=lambda: _check_deadline(deadline),
                     )
                 except TimeoutError:

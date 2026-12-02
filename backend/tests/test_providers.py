@@ -485,23 +485,42 @@ def test_openai_multi_tool_calls_and_tool_errors_end_to_end(tmp_path, monkeypatc
     assert "Malformed tool arguments" in json.loads(outputs[1]["output"])["issues"][0]["message"]
 
 
-@pytest.mark.parametrize("reply, status, code", [
-    ((200, openai_response([oa_text("I can't help.", "refusal")])), RunStatus.UNSUPPORTED, None),
+@pytest.mark.parametrize("reply, status, code, issue_message", [
+    ((200, openai_response([oa_text("I can't help.", "refusal")])),
+     RunStatus.UNSUPPORTED, None, None),
     ((200, openai_response([oa_call("c", "validate_drawing", {})], "incomplete",
-                           {"reason": "max_output_tokens"})), RunStatus.FAILED, "output_limit"),
-    ((429, {"error": {"message": "slow", "type": "rate_limit", "code": None, "param": None}}),
-     RunStatus.FAILED, "provider_error"),
+                           {"reason": "max_output_tokens"})),
+     RunStatus.FAILED, "output_limit", None),
+    ((429, {"error": {"message": "do not expose this provider text", "type": "insufficient_quota",
+                      "code": "insufficient_quota", "param": None}}),
+     RunStatus.FAILED, "provider_error",
+     "OpenAI API quota is exhausted. Check billing, usage, and project limits."),
+    ((429, {"error": {"message": "do not expose this provider text", "type": "tokens",
+                      "code": "rate_limit_exceeded", "param": None}}),
+     RunStatus.FAILED, "provider_error",
+     "OpenAI token rate limit reached. Wait before retrying or review the API project's rate limits."),
+    ((429, {"error": {"message": "do not expose this provider text", "type": "unknown",
+                      "code": "unknown_code", "param": None}}),
+     RunStatus.FAILED, "provider_error",
+     "OpenAI rate limit reached after bounded retries. Check API usage and rate limits, then try again."),
+    ((429, {"error": {"message": "do not expose this provider text", "type": ["malformed"],
+                      "code": ["malformed"], "param": None}}),
+     RunStatus.FAILED, "provider_error",
+     "OpenAI rate limit reached after bounded retries. Check API usage and rate limits, then try again."),
     ((401, {"error": {"message": "bad", "type": "auth", "code": None, "param": None}}),
-     RunStatus.FAILED, "provider_error"),
-    (httpx2.ReadTimeout("slow"), RunStatus.FAILED, "provider_error"),
+     RunStatus.FAILED, "provider_error", "OpenAI rejected the configured credentials"),
+    (httpx2.ReadTimeout("slow"), RunStatus.FAILED, "provider_error", "OpenAI request timed out"),
 ])
-def test_openai_failure_modes_publish_nothing(tmp_path, reply, status, code):
+def test_openai_failure_modes_publish_nothing(tmp_path, reply, status, code, issue_message):
     provider, _ = openai_provider([reply])
     result = run(provider, tmp_path / "out", InferencePolicy.CLOUD_ALLOWED)
     assert result.status == status
     if code:
         assert result.issues[0].code == code
+    if issue_message:
+        assert result.issues[0].message == issue_message
     assert "sk-oa-test" not in result.model_dump_json()
+    assert "do not expose this provider text" not in result.model_dump_json()
     assert not (tmp_path / "out").exists()
 
 

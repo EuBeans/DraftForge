@@ -2,6 +2,9 @@
 __pycache__/
 .pytest_cache/
 .env
+.envrc
+.envrc.local
+.direnv/
 artifacts/
 /frontend/node_modules/
 /frontend/dist/

@@ -1,5 +1,18 @@
 [
   {
+    "date": "2026-12-02",
+    "macrostructure": "Workbench",
+    "theme": "Quiet",
+    "enrichment": "none",
+    "verb": "redesign",
+    "palettes": [
+      "technical",
+      "blueprint",
+      "graphite"
+    ],
+    "brief": "DraftForge redesign: design.md visual language, tokens.css, resizable rail, mobile Chat/Plan tabs, inline errors + toasts, floating stage tools"
+  },
+  {
     "date": "2026-12-01",
     "macrostructure": "Workbench",
     "theme": "Quiet",

@@ -2,7 +2,7 @@ import json
 from typing import Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, ValidationError, field_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..agent.orchestrator import InferencePolicy
 from ..domain.drawing import Drawing, Requirements
@@ -98,12 +98,20 @@ class PlanDraftAnswer(RequestModel):
 
 class ManualEditRequest(RequestModel):
     base_revision_id: str
-    batch: Batch
+    batch: Batch | None = None
+    requirements: Requirements | None = Field(
+        default=None, description="Full replacement plan rules; width_mm/height_mm also resize the boundary.")
 
     @field_validator("base_revision_id")
     @classmethod
     def valid_base_revision(cls, value: str) -> str:
         return str(UUID(value))
+
+    @model_validator(mode="after")
+    def has_change(self) -> "ManualEditRequest":
+        if self.batch is None and self.requirements is None:
+            raise ValueError("provide a batch, requirements, or both")
+        return self
 
 
 class GenerateRequest(RequestModel):
@@ -125,6 +133,16 @@ class RestoreRequest(RequestModel):
     @field_validator("revision_id", "base_revision_id")
     @classmethod
     def valid_revision_ids(cls, value: str) -> str:
+        return str(UUID(value))
+
+
+class HistoryNavigateRequest(RequestModel):
+    entry_id: str
+    base_revision_id: str
+
+    @field_validator("entry_id", "base_revision_id")
+    @classmethod
+    def valid_history_ids(cls, value: str) -> str:
         return str(UUID(value))
 
 

@@ -23,6 +23,7 @@ from ..validation.validator import Issue
 from .schemas import (
     ExportFormat,
     GenerateRequest,
+    HistoryNavigateRequest,
     ManualEditRequest,
     PlanDraftAnswer,
     PlanDraftCreate,
@@ -50,7 +51,11 @@ def _repository_problem(exc: Exception) -> ApplicationError:
     if code == "run_active":
         return ApplicationError(409, code, "A run is already active for this project.")
     if code == "stale_revision":
-        return ApplicationError(409, code, "The base revision is no longer active.")
+        return ApplicationError(409, code, "The drawing changed. Reload and try again.")
+    if code == "history_changed":
+        return ApplicationError(409, code, "The drawing history changed. Reload and try again.")
+    if code == "history_inconsistent":
+        return ApplicationError(409, code, "The saved drawing history is inconsistent.")
     if code.startswith("draft_"):
         return ApplicationError(409, code, "The plan draft is no longer in the expected state.")
     return ApplicationError(409, "revision_conflict", "The project changed before the operation completed.")
@@ -372,6 +377,24 @@ def list_revisions(project_id: UUID, request: Request):
     return {"revisions": request.app.state.repository.list_revisions(str(project_id))}
 
 
+@router.get("/projects/{project_id}/history")
+def get_history(project_id: UUID, request: Request):
+    try:
+        return request.app.state.repository.get_history(str(project_id))
+    except (LookupError, RuntimeError) as exc:
+        raise _repository_problem(exc) from exc
+
+
+@router.post("/projects/{project_id}/history/navigate")
+def navigate_history(project_id: UUID, body: HistoryNavigateRequest, request: Request):
+    try:
+        return request.app.state.repository.navigate_history(
+            str(project_id), body.entry_id, body.base_revision_id,
+        )
+    except (LookupError, RuntimeError) as exc:
+        raise _repository_problem(exc) from exc
+
+
 @router.post("/projects/{project_id}/restore")
 def restore(project_id: UUID, body: RestoreRequest, request: Request):
     try:
@@ -389,6 +412,7 @@ def manual_edit(project_id: UUID, body: ManualEditRequest, request: Request):
             project_id=str(project_id),
             base_revision_id=body.base_revision_id,
             batch=body.batch,
+            requirements=body.requirements,
         )
     except (LookupError, RuntimeError) as exc:
         raise _repository_problem(exc) from exc
@@ -429,6 +453,11 @@ def revision_selection_map(revision_id: UUID, request: Request):
     )
     drawing = Drawing.model_validate_json(revision["drawing_json"])
     return {"revision_id": str(revision_id), **selection_map(drawing, catalog(), path)}
+
+
+@router.get("/catalog/blocks")
+def list_catalog_blocks():
+    return {"blocks": [symbol.model_dump(mode="json") for symbol in catalog().values()]}
 
 
 @router.get("/revisions/{revision_id}/export")

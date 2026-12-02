@@ -22,6 +22,39 @@ from ..base import (
 OPENAI_ENDPOINT = "https://api.openai.com/v1"
 
 
+def _rate_limit_message(error: openai.RateLimitError) -> str:
+    body = error.body
+    details = body.get("error", body) if isinstance(body, dict) else {}
+    if not isinstance(details, dict):
+        details = {}
+
+    code = details.get("code") or error.code
+    error_type = details.get("type") or error.type
+    if not isinstance(code, str):
+        code = None
+    if not isinstance(error_type, str):
+        error_type = None
+    if code == "insufficient_quota" or error_type == "insufficient_quota":
+        return "OpenAI API quota is exhausted. Check billing, usage, and project limits."
+    if code == "billing_hard_limit_reached":
+        return "OpenAI API billing limit was reached. Check the project's billing limits."
+
+    limit_kind = {
+        "requests": "request",
+        "tokens": "token",
+    }.get(error_type)
+    if code == "rate_limit_exceeded" or limit_kind:
+        detail = f"{limit_kind} " if limit_kind else "request or token "
+        return (
+            f"OpenAI {detail}rate limit reached. Wait before retrying or review the "
+            "API project's rate limits."
+        )
+    return (
+        "OpenAI rate limit reached after bounded retries. Check API usage and rate limits, "
+        "then try again."
+    )
+
+
 class OpenAIProvider:
     provider_id = "openai"
     deployment_class = "cloud"
@@ -117,8 +150,8 @@ class OpenAIProvider:
                 store=False,
                 **({"tool_choice": "required"} if request.tool_required and request.tools else {}),
             )
-        except openai.RateLimitError:
-            raise ProviderError("OpenAI rate limit reached after bounded retries") from None
+        except openai.RateLimitError as exc:
+            raise ProviderError(_rate_limit_message(exc)) from None
         except openai.APITimeoutError:
             raise ProviderError("OpenAI request timed out") from None
         except openai.AuthenticationError:

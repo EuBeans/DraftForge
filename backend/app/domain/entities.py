@@ -66,6 +66,32 @@ class Block(Entity):
         return self
 
 
+class CustomFixture(Entity):
+    name: Label
+    category: Literal["furniture", "equipment"]
+    width_mm: Size
+    depth_mm: Size
+    position: Point
+    rotation_deg: Literal[0, 90, 180, 270]
+    room_id: Id | None = None
+    shape: Literal["rectangle", "circle"] = "rectangle"
+
+    @field_validator("rotation_deg", mode="before")
+    @classmethod
+    def reject_boolean_rotation(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("rotation must be numeric")
+        return value
+
+    @model_validator(mode="after")
+    def reject_explicit_null(self) -> Self:
+        if self.room_id is None and "room_id" in self.model_fields_set:
+            raise ValueError("omit room_id when not assigned")
+        if self.shape == "circle" and abs(self.width_mm - self.depth_mm) > 0.1:
+            raise ValueError("a circular fixture needs width_mm equal to depth_mm (its diameter)")
+        return self
+
+
 class Annotation(Entity):
     position: Point
     text: Label
@@ -89,8 +115,8 @@ class Catalog(Model):
     blocks: list[Symbol]
 
 
-Kind = Literal["wall", "room", "door", "window", "block", "annotation", "dimension"]
+Kind = Literal["wall", "room", "door", "window", "block", "custom_fixture", "annotation", "dimension"]
 TYPES = dict(wall=Wall, room=Room, door=Door, window=Window, block=Block,
-             annotation=Annotation, dimension=Dimension)
+             custom_fixture=CustomFixture, annotation=Annotation, dimension=Dimension)
 
 

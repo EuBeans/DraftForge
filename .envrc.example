@@ -1,0 +1,5 @@
+export AI_PROVIDER=openai
+export AI_MODEL=gpt-4.1
+
+# Add your key only to the ignored .envrc file, then run `direnv allow`.
+# export OPENAI_API_KEY='your-api-key'

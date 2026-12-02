@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
@@ -6,6 +6,7 @@ import App from './App'
 const projectId = 'c3ce1c4d-6a48-4e12-ae30-d5ea48593ea2'
 const firstRevisionId = 'e12526b4-e8b2-4c8b-9d06-b31267afca13'
 const secondRevisionId = 'ff73e93c-d352-41d9-a08d-1223e64a1f2c'
+const thirdRevisionId = 'a5981f40-8cd2-4132-a05a-b52b46b52e45'
 const runId = '6b9b100c-cfce-4bfc-a4da-d62e8f790834'
 const createdAt = '2026-12-01T10:00:00+00:00'
 
@@ -20,6 +21,7 @@ function makeProject(
   activeRevisionId: string,
   activeRun: unknown = null,
   inferencePolicy = 'LOCAL_ONLY',
+  events: string[] = [],
 ) {
   return {
     id: projectId,
@@ -47,36 +49,54 @@ function makeProject(
         content: 'The revision was validated and saved.',
         created_at: createdAt,
       },
+      ...events.map((content) => ({ role: 'assistant', content, run_id: null, created_at: createdAt })),
     ],
   }
 }
 
-function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
-  let created = false
+function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = false, failCatalogOnce = false, failEditOnce = false, staleEditOnce = false, holdEdit = false, noTransform = false, initialHistory = false, failNavigateOnce = false, failHistoryOnce = false }: {
+  draftFlow?: boolean
+  failDraft?: boolean
+  initiallyCreated?: boolean
+  failCatalogOnce?: boolean
+  failEditOnce?: boolean
+  staleEditOnce?: boolean
+  holdEdit?: boolean
+  noTransform?: boolean
+  initialHistory?: boolean
+  failNavigateOnce?: boolean
+  failHistoryOnce?: boolean
+} = {}) {
+  let created = initiallyCreated
   let generationStarted = false
   let generationComplete = false
-  let draftStatus: 'queued' | 'needs_clarification' | 'review_required' = 'queued'
-  let activeRevisionId = firstRevisionId
+  let draftStatus: 'queued' | 'needs_clarification' | 'review_required' | 'failed' = 'queued'
+  let activeRevisionId = initialHistory ? secondRevisionId : firstRevisionId
   let inferencePolicy = 'LOCAL_ONLY'
   let createBody: Record<string, unknown> | null = null
   let createDraftBody: Record<string, unknown> | null = null
   let draftAnswer: string | null = null
-  let restoreBody: Record<string, string> | null = null
+  let navigationBody: Record<string, string> | null = null
   let editBody: Record<string, unknown> | null = null
-  let manualComplete = false
+  let catalogRequests = 0
+  let editRequests = 0
+  let navigationRequests = 0
+  let historyRequests = 0
+  let releaseHeldEdit: (() => void) | undefined
 
-  const firstRevision = {
+  const firstEntry = {
     id: firstRevisionId,
-    project_id: projectId,
-    parent_revision_id: null,
+    label: 'Starting plan',
     created_at: createdAt,
   }
-  const secondRevision = {
+  const secondEntry = {
     id: secondRevisionId,
-    project_id: projectId,
-    parent_revision_id: firstRevisionId,
+    label: 'Moved entrance',
     created_at: createdAt,
   }
+  let historyEntries = initialHistory ? [firstEntry, secondEntry] : [firstEntry]
+  const events: string[] = []
+  const usedRevisions = new Set(historyEntries.map((entry) => entry.id))
   const initialRun = {
     id: runId,
     project_id: projectId,
@@ -133,8 +153,17 @@ function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
     ],
     summary: status === 'needs_clarification'
       ? clarification
-      : 'The candidate passed implemented geometry checks.',
-    issues: [],
+      : status === 'failed'
+        ? 'The provider failed; no alternate provider was selected.'
+        : 'The candidate passed implemented geometry checks.',
+    issues: status === 'failed'
+      ? [{
+          code: 'provider_error',
+          entity_ids: [],
+          message: 'OpenAI API quota is exhausted. Check billing, usage, and project limits.',
+          severity: 'error',
+        }]
+      : [],
     candidate: status === 'review_required' ? candidate : null,
     created_at: createdAt,
     updated_at: createdAt,
@@ -146,7 +175,7 @@ function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
 
     if (url.pathname === '/api/drafts' && method === 'POST' && draftFlow) {
       createDraftBody = JSON.parse(String(init?.body)) as Record<string, unknown>
-      draftStatus = 'needs_clarification'
+      draftStatus = failDraft ? 'failed' : 'needs_clarification'
       return jsonResponse(planDraft(draftStatus), 202)
     }
     const draftMatch = /^\/api\/drafts\/([^/]+)$/.exec(url.pathname)
@@ -167,7 +196,7 @@ function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
     }
     if (url.pathname === '/api/projects' && method === 'GET') {
       return jsonResponse({
-        projects: created ? [makeProject(activeRevisionId, null, inferencePolicy)] : [],
+        projects: created ? [makeProject(activeRevisionId, null, inferencePolicy, events)] : [],
       })
     }
     if (url.pathname === '/api/providers') {
@@ -190,14 +219,25 @@ function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
         ],
       })
     }
+    if (url.pathname === '/api/catalog/blocks') {
+      catalogRequests += 1
+      if (failCatalogOnce && catalogRequests === 1) {
+        return jsonResponse({ code: 'catalog_unavailable', message: 'Catalog temporarily unavailable.' }, 503)
+      }
+      return jsonResponse({
+        blocks: [{ id: 'sink', category: 'equipment', width_mm: 600, height_mm: 400, seat_count: 0, description: 'Sink' }],
+      })
+    }
     const selectionMatch = /^\/api\/revisions\/([^/]+)\/selection-map$/.exec(url.pathname)
     if (selectionMatch) {
       return jsonResponse({
         revision_id: selectionMatch[1],
         view_box: [1000, 700],
+        ...(noTransform ? {} : { model_to_svg: [0.05, 0, 0, -0.05, 100, 650] }),
         entities: [
           { id: 'room_dining', kind: 'room', label: 'DINING', outline: [[100, 100], [900, 100], [900, 400], [100, 400]] },
           { id: 'door_entrance', kind: 'door', label: 'door_entrance', outline: [[400, 600], [460, 600], [400, 540]] },
+          { id: 'fixture_table', kind: 'block', label: 'table_4', outline: [[190, 540], [210, 540], [210, 560], [190, 560]] },
         ],
       })
     }
@@ -213,7 +253,8 @@ function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
           rooms: [{ id: 'room_dining', name: 'DINING', min: [200, 200], max: [11800, 5400] }],
           doors: [{ id: 'door_entrance', wall_id: 'wall_s', offset_mm: 5000, width_mm: 1000, swing: 'left_in' }],
           windows: [],
-          blocks: [],
+          blocks: [{ id: 'fixture_table', block_id: 'table_4', position: [2000, 2000], rotation_deg: 90, room_id: 'room_dining' }],
+          custom_fixtures: [],
           annotations: [],
           dimensions: [],
         },
@@ -241,26 +282,71 @@ function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
     if (url.pathname === `/api/runs/${runId}`) {
       generationComplete = true
       activeRevisionId = secondRevisionId
+      usedRevisions.add(secondRevisionId)
+      historyEntries = [firstEntry, secondEntry]
       return jsonResponse(succeededRun)
     }
-    if (url.pathname === `/api/projects/${projectId}/restore` && method === 'POST') {
-      restoreBody = JSON.parse(String(init?.body)) as Record<string, string>
-      activeRevisionId = restoreBody.revision_id
-      return jsonResponse(makeProject(activeRevisionId, null, inferencePolicy))
+    if (url.pathname === `/api/projects/${projectId}/history/navigate` && method === 'POST') {
+      navigationRequests += 1
+      navigationBody = JSON.parse(String(init?.body)) as Record<string, string>
+      if (failNavigateOnce && navigationRequests === 1) {
+        return jsonResponse({ code: 'storage_error', message: 'History temporarily unavailable.' }, 503)
+      }
+      if (navigationBody.base_revision_id !== activeRevisionId) {
+        return jsonResponse({ code: 'stale_revision', message: 'The drawing changed. Reload and try again.' }, 409)
+      }
+      if (!historyEntries.some((entry) => entry.id === navigationBody?.entry_id)) {
+        return jsonResponse({ code: 'history_changed', message: 'The drawing history changed.' }, 409)
+      }
+      const ids = historyEntries.map((entry) => entry.id)
+      const from = ids.indexOf(activeRevisionId)
+      const to = ids.indexOf(navigationBody.entry_id)
+      const label = historyEntries[to < from ? from : to].label
+      events.push(`${to < from ? 'Undid' : 'Redid'}: ${label}`)
+      activeRevisionId = navigationBody.entry_id
+      return jsonResponse(makeProject(activeRevisionId, null, inferencePolicy, events))
     }
     if (url.pathname === `/api/projects/${projectId}/edits` && method === 'POST') {
       editBody = JSON.parse(String(init?.body)) as Record<string, unknown>
-      activeRevisionId = secondRevisionId
-      manualComplete = true
-      return jsonResponse(makeProject(activeRevisionId, null, inferencePolicy))
+      editRequests += 1
+      if (holdEdit) await new Promise<void>((resolve) => { releaseHeldEdit = resolve })
+      if (staleEditOnce && editRequests === 1) {
+        return jsonResponse({ code: 'stale_revision', message: 'The drawing changed. Reload and try again.' }, 409)
+      }
+      if (failEditOnce && editRequests === 1) {
+        return jsonResponse({
+          code: 'drawing_invalid',
+          message: 'The manual edit failed geometry or requirement checks.',
+          details: [{ code: 'collision', entity_ids: ['fixture_table'], message: 'Fixture overlaps another fixture' }],
+        }, 422)
+      }
+      if (JSON.stringify(editBody).includes('"offset_mm":12000')) {
+        return jsonResponse({
+          code: 'drawing_invalid',
+          message: 'The manual edit failed geometry or requirement checks.',
+          details: [{ code: 'opening_length', entity_ids: ['door_entrance'], message: 'Opening exceeds host length' }],
+        }, 422)
+      }
+      const currentIndex = historyEntries.findIndex((entry) => entry.id === activeRevisionId)
+      activeRevisionId = usedRevisions.has(secondRevisionId) ? thirdRevisionId : secondRevisionId
+      usedRevisions.add(activeRevisionId)
+      historyEntries = [
+        ...historyEntries.slice(0, currentIndex + 1),
+        { id: activeRevisionId, label: 'Manual edit', created_at: createdAt },
+      ]
+      events.push('Manual edit')
+      return jsonResponse(makeProject(activeRevisionId, null, inferencePolicy, events))
     }
-    if (url.pathname === `/api/projects/${projectId}/revisions`) {
-      const revisions = generationComplete || manualComplete ? [firstRevision, secondRevision] : [firstRevision]
-      return jsonResponse({ revisions })
+    if (url.pathname === `/api/projects/${projectId}/history`) {
+      historyRequests += 1
+      if (failHistoryOnce && historyRequests === 1) {
+        return jsonResponse({ code: 'storage_error', message: 'History could not be loaded.' }, 503)
+      }
+      return jsonResponse({ current_id: activeRevisionId, entries: historyEntries })
     }
     if (url.pathname === `/api/projects/${projectId}`) {
       const activeRun = generationStarted && !generationComplete ? initialRun : null
-      return jsonResponse(makeProject(activeRevisionId, activeRun, inferencePolicy))
+      return jsonResponse(makeProject(activeRevisionId, activeRun, inferencePolicy, events))
     }
 
     throw new Error(`Unexpected request: ${method} ${url.pathname}`)
@@ -272,8 +358,14 @@ function setupApi({ draftFlow = false }: { draftFlow?: boolean } = {}) {
     getCreateBody: () => createBody,
     getCreateDraftBody: () => createDraftBody,
     getDraftAnswer: () => draftAnswer,
-    getRestoreBody: () => restoreBody,
+    getNavigationBody: () => navigationBody,
+    getNavigationRequests: () => navigationRequests,
     getEditBody: () => editBody,
+    getEditRequests: () => editRequests,
+    releaseEdit: () => {
+      if (!releaseHeldEdit) throw new Error('No edit is waiting.')
+      releaseHeldEdit()
+    },
   }
 }
 
@@ -284,6 +376,522 @@ afterEach(() => {
 })
 
 describe('DraftForge workspace', () => {
+  it('places a custom fixture on the plan through the validated edit endpoint', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    await screen.findByRole('textbox', { name: 'Describe a drawing change' })
+    const addItem = await screen.findByRole('button', { name: 'Exact' })
+    await waitFor(() => expect(addItem).toBeEnabled())
+    await user.click(addItem)
+    await user.type(screen.getByRole('textbox', { name: 'Fixture name' }), 'Service counter')
+    await user.click(screen.getByRole('button', { name: 'Place on plan' }))
+
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    fireEvent.click(svg, { clientX: 500, clientY: 350 })
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect(api.getEditBody()).toMatchObject({
+      batch: {
+        operations: [{
+          action: 'create',
+          entity_type: 'custom_fixture',
+          entity: { name: 'Service counter', width_mm: 1200, depth_mm: 700, position: [8000, 6000] },
+        }],
+      },
+    })
+  })
+
+  it('creates an independent dimension from two canvas points', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const dimension = await screen.findByRole('button', { name: 'Measure' })
+    await waitFor(() => expect(dimension).toBeEnabled())
+    await user.click(dimension)
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const dimensionLayer = svg.querySelector('rect')
+    expect(dimensionLayer).not.toBeNull()
+    fireEvent.pointerDown(dimensionLayer!, { pointerId: 1, button: 0, clientX: 300, clientY: 350 })
+    fireEvent.pointerUp(dimensionLayer!, { pointerId: 1, button: 0, clientX: 300, clientY: 350 })
+    // Nearly horizontal: the second point straightens onto the first point's Y.
+    fireEvent.pointerDown(dimensionLayer!, { pointerId: 2, button: 0, clientX: 500, clientY: 352 })
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect(api.getEditBody()).toMatchObject({
+      batch: {
+        operations: [{
+          action: 'create',
+          entity_type: 'dimension',
+          entity: { start: [4000, 6000], end: [8000, 6000], offset_mm: 500 },
+        }],
+      },
+    })
+  })
+
+  it('draws a named rectangular fixture by dragging on the canvas', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const draw = await screen.findByRole('button', { name: 'Box' })
+    await waitFor(() => expect(draw).toBeEnabled())
+    await user.click(draw)
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const surface = svg.querySelector('.sketch-tool__surface')!
+    fireEvent.pointerDown(surface, { pointerId: 1, button: 0, clientX: 300, clientY: 350 })
+    fireEvent.pointerMove(surface, { pointerId: 1, button: 0, clientX: 340, clientY: 330 })
+    expect(screen.getByText('800 × 400 mm')).toBeInTheDocument()
+    fireEvent.pointerUp(surface, { pointerId: 1, button: 0, clientX: 340, clientY: 330 })
+
+    const name = await screen.findByRole('textbox', { name: 'Fixture name' })
+    expect(name).toHaveFocus()
+    await user.click(screen.getByRole('radio', { name: 'Equipment' }))
+    await user.type(name, 'Prep table{Enter}')
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    const operation = (api.getEditBody() as { batch: { operations: Array<Record<string, unknown>> } }).batch.operations[0]
+    expect(operation).toMatchObject({
+      action: 'create',
+      entity_type: 'custom_fixture',
+      entity: { name: 'Prep table', category: 'equipment', width_mm: 800, depth_mm: 400, position: [4400, 6200], rotation_deg: 0 },
+    })
+    expect(operation.entity).not.toHaveProperty('shape')
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Fixture name' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Box' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('draws a round fixture from its centre outward', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const draw = await screen.findByRole('button', { name: 'Round' })
+    await waitFor(() => expect(draw).toBeEnabled())
+    await user.click(draw)
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const surface = svg.querySelector('.sketch-tool__surface')!
+    fireEvent.pointerDown(surface, { pointerId: 1, button: 0, clientX: 300, clientY: 350 })
+    fireEvent.pointerMove(surface, { pointerId: 1, button: 0, clientX: 322.5, clientY: 350 })
+    fireEvent.pointerUp(surface, { pointerId: 1, button: 0, clientX: 322.5, clientY: 350 })
+
+    await user.type(await screen.findByRole('textbox', { name: 'Fixture name' }), 'Round table{Enter}')
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect(api.getEditBody()).toMatchObject({
+      batch: { operations: [{
+        entity_type: 'custom_fixture',
+        entity: { name: 'Round table', shape: 'circle', width_mm: 900, depth_mm: 900, position: [4000, 6000] },
+      }] },
+    })
+  })
+
+  it('starts a blank plan as four outside walls with the wall tool ready', async () => {
+    const user = userEvent.setup()
+    const api = setupApi()
+    render(<App />)
+
+    await screen.findByRole('heading', { name: 'New building plan' })
+    await user.click(screen.getByRole('button', { name: 'Blank plan' }))
+    await user.type(screen.getByLabelText('Plan name'), 'Corner cafe')
+    await user.click(screen.getByRole('button', { name: '18 × 12 m' }))
+    await user.click(screen.getByRole('button', { name: 'Create blank plan' }))
+
+    await waitFor(() => expect(api.getCreateBody()).not.toBeNull())
+    const body = api.getCreateBody() as { name: string; inference_policy: string; drawing: { boundary: unknown; walls: unknown[]; rooms: unknown[] } }
+    expect(body).toMatchObject({ name: 'Corner cafe', inference_policy: 'LOCAL_ONLY' })
+    expect(body.drawing.boundary).toEqual({ width_mm: 18000, height_mm: 12000 })
+    expect(body.drawing.walls).toHaveLength(4)
+    expect(body.drawing.rooms).toEqual([])
+    const wall = await screen.findByRole('button', { name: 'Wall' })
+    await waitFor(() => expect(wall).toHaveAttribute('aria-pressed', 'true'))
+  })
+
+  it('names a clicked space as a labelled room from the R shortcut', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const room = await screen.findByRole('button', { name: 'Room' })
+    await waitFor(() => expect(room).toBeEnabled())
+    await user.keyboard('r')
+    expect(room).toHaveAttribute('aria-pressed', 'true')
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const surface = svg.querySelector('.sketch-tool__surface')!
+    fireEvent.pointerMove(surface, { clientX: 250, clientY: 300 })
+    expect(screen.getByText('12000 × 8800 mm')).toBeInTheDocument()
+    fireEvent.click(surface, { clientX: 250, clientY: 300 })
+
+    await user.type(await screen.findByRole('textbox', { name: 'Room name' }), 'Bar{Enter}')
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    const operations = (api.getEditBody() as { batch: { operations: Array<Record<string, unknown>> } }).batch.operations
+    expect(operations).toMatchObject([
+      { action: 'create', entity_type: 'room', entity: { name: 'Bar', min: [0, 200], max: [12000, 9000] } },
+      { action: 'create', entity_type: 'annotation', entity: { text: 'Bar', position: [6000, 4600] } },
+    ])
+  })
+
+  it('adds a default door where a wall is clicked', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const door = await screen.findByRole('button', { name: 'Door' })
+    await waitFor(() => expect(door).toBeEnabled())
+    await user.click(door)
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    fireEvent.click(svg.querySelector('.sketch-tool__surface')!, { clientX: 250, clientY: 645 })
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect((api.getEditBody() as { batch: { operations: unknown[] } }).batch.operations).toMatchObject([
+      { action: 'create', entity_type: 'door', entity: { wall_id: 'wall_s', offset_mm: 2550, width_mm: 900, swing: 'left_in' } },
+    ])
+  })
+
+  it('removes the hovered fixture with the Delete key', async () => {
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const move = await screen.findByRole('button', { name: 'Move' })
+    await waitFor(() => expect(move).toBeEnabled())
+    fireEvent.click(move)
+    const fixture = screen.getByRole('button', { name: 'Move Fixture · fixture_table' })
+    fireEvent.pointerEnter(fixture)
+    fireEvent.keyDown(window, { key: 'Delete' })
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect(api.getEditBody()).toMatchObject({
+      batch: { operations: [{ action: 'delete', entity_type: 'block', id: 'fixture_table' }] },
+    })
+  })
+
+  it('retries the component catalog and places by keyboard coordinates through validated edits', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true, failCatalogOnce: true, failEditOnce: true })
+    render(<App />)
+
+    await screen.findByRole('textbox', { name: 'Describe a drawing change' })
+    const components = await screen.findByRole('button', { name: 'Library' })
+    await waitFor(() => expect(components).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Zoom in' }))
+    await user.click(components)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Catalog temporarily unavailable.')
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    const sink = await screen.findByRole('button', { name: 'Place Sink' })
+    sink.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByLabelText('Place component')).toHaveFocus()
+    await user.click(screen.getByText('Enter coordinates instead'))
+    await user.type(screen.getByRole('spinbutton', { name: 'X (mm)' }), '1300')
+    await user.type(screen.getByRole('spinbutton', { name: 'Y (mm)' }), '1400')
+    await user.click(screen.getByRole('button', { name: /^Place$/ }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Fixture overlaps another fixture')
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Fit drawing to view' })).toHaveTextContent('120%')
+    expect(api.getEditBody()).toMatchObject({
+      base_revision_id: firstRevisionId,
+      batch: {
+        operations: [{
+          action: 'create',
+          entity_type: 'block',
+          entity: { block_id: 'sink', position: [1300, 1400], rotation_deg: 0, room_id: 'room_dining' },
+        }],
+      },
+    })
+
+    await user.click(screen.getByRole('button', { name: /^Place$/ }))
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${secondRevisionId}/preview`))
+    expect(screen.getByRole('button', { name: 'Fit drawing to view' })).toHaveTextContent('120%')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${firstRevisionId}/preview`))
+    expect(await screen.findByText('Undid: Manual edit')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Move' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled()
+    expect(screen.queryByLabelText('Place component')).not.toBeInTheDocument()
+  })
+
+  it('resizes the selected room from a handle and keeps it selected', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const edit = await screen.findByRole('button', { name: 'Edit' })
+    await waitFor(() => expect(edit).toBeEnabled())
+    await user.click(edit)
+    await user.click(screen.getByRole('button', { name: /^Inspect .*DINING/ }))
+    const handles = await screen.findAllByRole('button', { name: /^Resize DINING, handle/ })
+    expect(handles).toHaveLength(8)
+    // Handle 5 is the max corner; screen-left shrinks the room by one 10 mm grid step.
+    fireEvent.keyDown(handles[4], { key: 'ArrowLeft' })
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect((api.getEditBody() as { batch: { operations: unknown[] } }).batch.operations[0]).toEqual({
+      action: 'update', entity_type: 'room', entity: { id: 'room_dining', name: 'DINING', min: [200, 200], max: [11790, 5400] },
+    })
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${secondRevisionId}/preview`))
+    expect(await screen.findAllByRole('button', { name: /^Resize DINING, handle/ })).toHaveLength(8)
+    expect(screen.getByLabelText('Entity properties')).toBeInTheDocument()
+  })
+
+  it('edits plan rules as a rules-only validated edit', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const rules = await screen.findByRole('button', { name: 'Rules' })
+    await waitFor(() => expect(rules).toBeEnabled())
+    await user.click(rules)
+    const dialog = await screen.findByRole('dialog', { name: 'Plan rules' })
+    const width = within(dialog).getByRole('textbox', { name: 'Footprint width in millimetres' })
+    await user.clear(width)
+    await user.type(width, '13000')
+    await user.click(within(dialog).getByRole('switch', { name: 'Require an exact seat count' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Stop requiring DINING' }))
+    await user.click(within(dialog).getByRole('switch', { name: /Fixtures may not overlap/ }))
+    await user.click(within(dialog).getByRole('button', { name: 'Save rules' }))
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    const body = api.getEditBody()!
+    expect(body).not.toHaveProperty('batch')
+    expect(body.requirements).toMatchObject({
+      width_mm: 13000,
+      height_mm: 9000,
+      seat_count: null,
+      required_room_names: [],
+      required_door_ids: ['door_entrance'],
+      checks: { fixtures_clear_of_each_other: false, rooms_clear_of_walls: false, fixtures_inside_rooms: true },
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Plan rules' })).not.toBeInTheDocument())
+  })
+
+  it('moves a fixture from its projected position and rejects an opening outside its wall', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const move = await screen.findByRole('button', { name: 'Move' })
+    await waitFor(() => expect(move).toBeEnabled())
+    await user.click(move)
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const door = screen.getByRole('button', { name: 'Move Door · door_entrance' })
+    fireEvent.pointerDown(door, { pointerId: 1, button: 0, clientX: 350, clientY: 645 })
+    fireEvent.pointerMove(door, { pointerId: 1, button: 0, clientX: 750, clientY: 645 })
+    fireEvent.pointerUp(door, { pointerId: 1, button: 0, clientX: 750, clientY: 645 })
+    expect(screen.getByRole('alert')).toHaveTextContent('The opening must remain within its host wall.')
+    expect(api.getEditRequests()).toBe(0)
+
+    const fixture = screen.getByRole('button', { name: 'Move Fixture · fixture_table' })
+    fireEvent.pointerDown(fixture, { pointerId: 2, button: 0, clientX: 200, clientY: 550 })
+    fireEvent.pointerMove(fixture, { pointerId: 2, button: 0, clientX: 250, clientY: 525 })
+    expect(document.querySelector('.drag-preview')).toBeInTheDocument()
+    fireEvent.lostPointerCapture(fixture, { pointerId: 2 })
+    expect(document.querySelector('.drag-preview')).not.toBeInTheDocument()
+    expect(api.getEditRequests()).toBe(0)
+    fireEvent.pointerDown(fixture, { pointerId: 3, button: 0, clientX: 200, clientY: 550 })
+    fireEvent.pointerMove(fixture, { pointerId: 3, button: 0, clientX: 250, clientY: 525 })
+    fireEvent.pointerUp(fixture, { pointerId: 3, button: 0, clientX: 250, clientY: 525 })
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect(api.getEditBody()).toMatchObject({
+      base_revision_id: firstRevisionId,
+      batch: {
+        operations: [{
+          action: 'update',
+          entity_type: 'block',
+          entity: { id: 'fixture_table', position: [3000, 2500], rotation_deg: 90 },
+        }],
+      },
+    })
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${secondRevisionId}/preview`))
+    const updatedFixture = await screen.findByRole('button', { name: 'Move Fixture · fixture_table' })
+    updatedFixture.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('Entity properties')).toBeInTheDocument()
+  })
+
+  it('keeps the moved item and drawing overlay on screen while a canvas move saves', async () => {
+    const api = setupApi({ initiallyCreated: true, holdEdit: true })
+    render(<App />)
+
+    const move = await screen.findByRole('button', { name: 'Move' })
+    await waitFor(() => expect(move).toBeEnabled())
+    fireEvent.click(move)
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const fixture = screen.getByRole('button', { name: 'Move Fixture · fixture_table' })
+    fireEvent.pointerDown(fixture, { pointerId: 1, button: 0, clientX: 200, clientY: 550 })
+    fireEvent.pointerMove(fixture, { pointerId: 1, button: 0, clientX: 250, clientY: 525 })
+    fireEvent.pointerUp(fixture, { pointerId: 1, button: 0, clientX: 250, clientY: 525 })
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+
+    expect(screen.getByRole('group', { name: 'Selectable drawing entities' })).toBeInTheDocument()
+    expect(document.querySelector('.drag-preview[data-pending]')).toBeInTheDocument()
+    api.releaseEdit()
+    await waitFor(() => expect(document.querySelector('.drag-preview')).not.toBeInTheDocument())
+    expect(screen.getByRole('list', { name: 'Conversation history' })).toBeInTheDocument()
+  })
+
+  it('disables conflicting workspace actions until a canvas edit finishes', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true, initialHistory: true, holdEdit: true })
+    render(<App />)
+
+    const composer = await screen.findByRole('textbox', { name: 'Describe a drawing change' })
+    await user.type(composer, 'Make a change')
+    const components = screen.getByRole('button', { name: 'Library' })
+    await waitFor(() => expect(components).toBeEnabled())
+    await user.click(components)
+    await user.click(await screen.findByRole('button', { name: 'Place Sink' }))
+    await user.click(screen.getByText('Enter coordinates instead'))
+    await user.type(screen.getByRole('spinbutton', { name: 'X (mm)' }), '1300')
+    await user.type(screen.getByRole('spinbutton', { name: 'Y (mm)' }), '1400')
+    await user.click(screen.getByRole('button', { name: /^Place$/ }))
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+
+    expect(screen.getByRole('combobox', { name: 'Project' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New project' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate change' })).toBeDisabled()
+    expect(composer).toBeDisabled()
+    expect(components).toBeDisabled()
+    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })
+    expect(api.getNavigationRequests()).toBe(0)
+    api.releaseEdit()
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${thirdRevisionId}/preview`))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+  })
+
+  it('supports undo and redo shortcuts without taking over editable fields', async () => {
+    const api = setupApi({ initiallyCreated: true, initialHistory: true })
+    render(<App />)
+
+    const composer = await screen.findByRole('textbox', { name: 'Describe a drawing change' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+    fireEvent.keyDown(composer, { key: 'z', ctrlKey: true })
+    const editor = document.createElement('div')
+    editor.setAttribute('contenteditable', 'true')
+    document.body.append(editor)
+    fireEvent.keyDown(editor, { key: 'z', metaKey: true })
+    editor.remove()
+    expect(api.getNavigationRequests()).toBe(0)
+
+    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${firstRevisionId}/preview`))
+    expect(api.getNavigationBody()).toEqual({ entry_id: firstRevisionId, base_revision_id: secondRevisionId })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled())
+    fireEvent.keyDown(document.body, { key: 'y', ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${secondRevisionId}/preview`))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+    fireEvent.keyDown(document.body, { key: 'z', metaKey: true })
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${firstRevisionId}/preview`))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled())
+    fireEvent.keyDown(document.body, { key: 'z', metaKey: true, shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${secondRevisionId}/preview`))
+    expect(api.getNavigationRequests()).toBe(4)
+    const thread = screen.getByRole('list', { name: 'Conversation history' })
+    // Consecutive events collapse to the latest one plus a count of earlier changes.
+    await waitFor(() => expect(within(thread).getByText('+3')).toBeInTheDocument())
+    expect(within(thread).getAllByText('Redid: Moved entrance')).toHaveLength(2)
+    expect(within(thread).getAllByText('Undid: Moved entrance')).toHaveLength(2)
+    expect(within(thread).getByRole('list', { name: '4 drawing changes' })).not.toBeVisible()
+  })
+
+  it('explains history failures and reloads safely before allowing edits', async () => {
+    const user = userEvent.setup()
+    setupApi({ initiallyCreated: true, initialHistory: true, failHistoryOnce: true, failNavigateOnce: true })
+    render(<App />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('History could not be loaded.')
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: 'Describe a drawing change' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('History temporarily unavailable.')
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${firstRevisionId}/preview`))
+  })
+
+  it('requires a workspace reload when a manual edit uses a stale drawing', async () => {
+    const user = userEvent.setup()
+    setupApi({ initiallyCreated: true, staleEditOnce: true })
+    render(<App />)
+
+    const inspect = await screen.findByRole('button', { name: 'Edit' })
+    await waitFor(() => expect(inspect).toBeEnabled())
+    await user.click(inspect)
+    await user.click(screen.getByRole('button', { name: 'Inspect Door · door_entrance' }))
+    const offset = await screen.findByRole('spinbutton', { name: 'Offset (mm)' })
+    await user.clear(offset)
+    await user.type(offset, '4800')
+    await user.click(screen.getByRole('button', { name: 'Save change' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The drawing changed. Reload and try again.')
+    expect(screen.getByRole('textbox', { name: 'Describe a drawing change' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Describe a drawing change' })).toBeEnabled())
+  })
+
+  it('explains an outdated backend transform without disabling the property inspector', async () => {
+    const user = userEvent.setup()
+    setupApi({ initiallyCreated: true, noTransform: true })
+    render(<App />)
+
+    expect(await screen.findByText(/Canvas editing needs the updated backend/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Move' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Library' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.click(screen.getByRole('button', { name: 'Inspect Door · door_entrance' }))
+    expect(screen.getByLabelText('Entity properties')).toBeInTheDocument()
+  })
+
+  it('shows actionable provider issues when a plan draft fails', async () => {
+    const user = userEvent.setup()
+    setupApi({ draftFlow: true, failDraft: true })
+    render(<App />)
+
+    await screen.findByRole('heading', { name: 'New building plan' })
+    await user.type(screen.getByLabelText('Plan name'), 'Apartment layout')
+    await user.type(
+      screen.getByRole('textbox', { name: 'Describe the building plan' }),
+      'Create a compact two-bedroom apartment.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Generate plan draft' }))
+
+    expect(await screen.findByText('The provider failed; no alternate provider was selected.'))
+      .toBeInTheDocument()
+    expect(screen.getByText('OpenAI API quota is exhausted. Check billing, usage, and project limits.'))
+      .toBeInTheDocument()
+  })
+
   it('clarifies, reviews and accepts a first plan without saving before approval', async () => {
     const user = userEvent.setup()
     const api = setupApi({ draftFlow: true })
@@ -318,17 +926,18 @@ describe('DraftForge workspace', () => {
     expect(api.getDraftAnswer()).toBe('10 m by 8 m.')
     expect(screen.getByRole('combobox', { name: 'Project' })).toBeDisabled()
 
-    await user.click(screen.getByRole('button', { name: 'Accept as revision 01' }))
+    await user.click(screen.getByRole('button', { name: 'Accept plan' }))
     await screen.findByRole('textbox', { name: 'Describe a drawing change' })
     expect(screen.getByRole('combobox', { name: 'Project' })).toHaveTextContent('Test Restaurant')
-    expect(screen.getByRole('combobox', { name: 'Preview revision' })).toHaveTextContent('Revision 01 — active')
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled()
     expect(api.fetchMock).toHaveBeenCalledWith(
       '/api/drafts/2705db88-4e8d-4c54-823f-b15e6ea2a1ad/accept',
       expect.objectContaining({ method: 'POST' }),
     )
   })
 
-  it('creates local-only project from selected JSON, polls a run, previews, exports and restores revisions', async () => {
+  it('creates a project, runs a change, jumps through history and edits the current drawing', async () => {
     const user = userEvent.setup()
     const api = setupApi()
     render(<App />)
@@ -379,15 +988,15 @@ describe('DraftForge workspace', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Reference Room · DINING' }))
     await user.click(screen.getByRole('button', { name: 'Remove reference Room · DINING' }))
 
-    await user.type(
-      screen.getByRole('textbox', { name: 'Describe a drawing change' }),
-      'Move the entrance door 200 mm.',
-    )
-    await user.click(screen.getByRole('button', { name: 'Generate revision' }))
+    const composer = screen.getByRole('textbox', { name: 'Describe a drawing change' })
+    await user.type(composer, 'Move the entrance door 200 mm.')
+    await user.keyboard('{Shift>}{Enter}{/Shift}')
+    expect(composer).toHaveValue('Move the entrance door 200 mm.\n')
+    expect(api.fetchMock).not.toHaveBeenCalledWith(`/api/projects/${projectId}/generate`, expect.anything())
+    await user.keyboard('{Enter}')
 
     await screen.findByText('succeeded')
-    const revisionSelect = screen.getByRole('combobox', { name: 'Preview revision' })
-    await waitFor(() => expect(revisionSelect).toHaveTextContent('Revision 02 — active'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled())
     expect(screen.queryByRole('button', { name: /Remove reference/ })).toBeNull()
     expect(screen.getByText('Review the door clearance.')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute(
@@ -411,26 +1020,40 @@ describe('DraftForge workspace', () => {
       }),
     )
 
-    await user.click(revisionSelect)
-    await user.click(await screen.findByRole('option', { name: 'Revision 01' }))
-    expect(screen.getByRole('button', { name: 'Generate revision' })).toBeDisabled()
-    expect(screen.getByText(/Restore it before generating changes/)).toBeInTheDocument()
-    expect(screen.queryByRole('checkbox', { name: /Reference Door/ })).toBeNull()
-    await user.click(screen.getByRole('button', { name: 'Restore this revision' }))
-    await waitFor(() => expect(revisionSelect).toHaveTextContent('Revision 01 — active'))
-    expect(api.getRestoreBody()).toEqual({
-      revision_id: firstRevisionId,
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute('src', `/api/revisions/${firstRevisionId}/preview`))
+    expect(api.getNavigationBody()).toEqual({
+      entry_id: firstRevisionId,
       base_revision_id: secondRevisionId,
     })
+    expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute(
+      'src', `/api/revisions/${firstRevisionId}/preview`,
+    )
+    expect(screen.getByRole('link', { name: 'Download DXF' })).toHaveAttribute(
+      'href', `/api/revisions/${firstRevisionId}/export?format=dxf`,
+    )
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled()
+    expect(await screen.findByText('Undid: Moved entrance')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Inspect entity properties' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
     await user.click(screen.getByRole('button', { name: 'Inspect Door · door_entrance' }))
     await screen.findByLabelText('Entity properties')
     const offsetField = screen.getByRole('spinbutton', { name: 'Offset (mm)' })
     await user.clear(offsetField)
+    await user.type(offsetField, '12000')
+    await user.click(screen.getByRole('button', { name: 'Save change' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The manual edit failed geometry or requirement checks. Opening exceeds host length.',
+    )
+    await user.clear(offsetField)
     await user.type(offsetField, '4800')
-    await user.click(screen.getByRole('button', { name: 'Save revision' }))
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Preview revision' })).toHaveTextContent('Revision 02 — active'))
+    await user.click(screen.getByRole('button', { name: 'Save change' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled())
+    expect(screen.getByRole('img', { name: /Generated 2D building floor plan/ })).toHaveAttribute(
+      'src', `/api/revisions/${thirdRevisionId}/preview`,
+    )
     expect(api.getEditBody()).toMatchObject({
       base_revision_id: firstRevisionId,
       batch: {
@@ -441,7 +1064,7 @@ describe('DraftForge workspace', () => {
         }],
       },
     })
-  })
+  }, 15_000)
 
   it('reports invalid local JSON without posting file data', async () => {
     const user = userEvent.setup()
@@ -517,5 +1140,10 @@ describe('DraftForge workspace', () => {
     await user.click(await screen.findByRole('menuitemradio', { name: 'Follow system' }))
     expect(document.documentElement.dataset.appearance).toBe('light')
     expect(window.localStorage.getItem('draftforge.appearance')).toBe('system')
+
+    await user.click(screen.getByRole('button', { name: 'Color theme' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Blueprint' }))
+    expect(document.documentElement.dataset.palette).toBe('blueprint')
+    expect(window.localStorage.getItem('draftforge.palette')).toBe('blueprint')
   })
 })

@@ -12,6 +12,7 @@ from shapely.geometry import LineString, Point
 from app.application import artifacts
 from app.cad import exporter, generator
 from app.cad.blocks import catalog
+from app.cad.selection import model_outlines, selection_map
 from app.config import FIXTURES as F
 from app.cli import generate
 from app.domain.drawing import Drawing, Requirements
@@ -39,11 +40,78 @@ def checked(raw):
 def test_fixture_contracts():
     drawing = json.loads(BASE.read_bytes())
     schema("drawing").validate(drawing)
-    checked(drawing)
+    parsed = checked(drawing)
+    assert parsed.custom_fixtures == []
     ops = schema("operations")
     for batch in [json.loads(MOVE.read_bytes()), *(c["operations"] for c in CASES)]:
         ops.validate(batch)
         Batch.model_validate_json(json.dumps(batch))
+
+
+def test_custom_fixture_contract_is_additive_and_supports_atomic_crud():
+    raw = json.loads(BASE.read_bytes())
+    raw["custom_fixtures"] = [{
+        "id": "custom_counter",
+        "name": "Custom counter",
+        "category": "equipment",
+        "width_mm": 1800,
+        "depth_mm": 650,
+        "position": [3500, 2500],
+        "rotation_deg": 90,
+        "room_id": "room_dining",
+    }]
+    schema("drawing").validate(raw)
+    drawing = Drawing.model_validate_json(json.dumps(raw))
+    assert drawing.custom_fixtures[0].depth_mm == 650
+
+    fixture = raw["custom_fixtures"][0]
+    batches = [
+        {"operations": [{"action": "create", "entity_type": "custom_fixture", "entity": fixture}]},
+        {"operations": [{"action": "update", "entity_type": "custom_fixture", "entity": fixture | {"width_mm": 2000}}]},
+        {"operations": [{"action": "delete", "entity_type": "custom_fixture", "id": fixture["id"]}]},
+    ]
+    for batch in batches:
+        schema("operations").validate(batch)
+        parsed = Batch.model_validate_json(json.dumps(batch))
+        operation = batch["operations"][0]
+        base = drawing if operation["action"] != "create" else Drawing.model_validate_json(BASE.read_bytes())
+        changed = working_copy(base, parsed)
+        if operation["action"] == "delete":
+            assert not changed.custom_fixtures
+        else:
+            assert changed.custom_fixtures
+            if operation["action"] == "update":
+                assert changed.custom_fixtures[0].width_mm == 2000
+
+
+def test_circular_custom_fixture_contract_and_dxf_export(tmp_path):
+    raw = json.loads(BASE.read_bytes())
+    fixture = {
+        "id": "round_table", "name": "Round table", "category": "furniture",
+        "width_mm": 900, "depth_mm": 900, "position": [7000, 7500],
+        "rotation_deg": 0, "room_id": "room_kitchen", "shape": "circle",
+    }
+    raw["custom_fixtures"] = [fixture]
+    schema("drawing").validate(raw)
+    drawing = checked(raw)
+    assert drawing.custom_fixtures[0].shape == "circle"
+
+    oval = json.loads(json.dumps(raw))
+    oval["custom_fixtures"][0]["depth_mm"] = 600
+    with pytest.raises(ValidationError, match="diameter"):
+        Drawing.model_validate_json(json.dumps(oval))
+    bad_shape = json.loads(json.dumps(raw))
+    bad_shape["custom_fixtures"][0]["shape"] = "triangle"
+    assert not schema("drawing").is_valid(bad_shape)
+
+    exporter.export(drawing, catalog(), tmp_path)
+    doc = ezdxf.readfile(tmp_path / "drawing.dxf")
+    circles = list(doc.blocks.get("DF_CUSTOM_FIXTURE_001").query("CIRCLE"))
+    assert len(circles) == 1 and circles[0].dxf.radius == 450
+    assert not doc.audit().errors
+    outline = next(e for e in model_outlines(drawing, catalog()) if e["id"] == "round_table")["outline"]
+    assert len(outline) == 32
+    assert all(abs(((x - 7000) ** 2 + (y - 7500) ** 2) ** 0.5 - 450) < 1e-6 for x, y in outline)
 
 
 def test_catalog_exports_general_building_fixtures():
@@ -97,7 +165,6 @@ def test_negative_revision_keeps_prior_snapshot(case, code, tmp_path):
     ("walls", 0, "end", [100, 100], "wall_axis"),
     ("walls", 0, "end", [11000, 101], "wall_axis"),
     ("rooms", 1, "min", [200, 5200], "room_overlap"),
-    ("rooms", 0, "max", [11800, 5500], "room_wall"),
     ("blocks", 6, "block_id", "table_4", "seat_count"),
     ("blocks", 0, "block_id", "unlisted", "unknown_block"),
     ("blocks", 0, "id", "wall_s", "duplicate_id"),
@@ -109,6 +176,81 @@ def test_final_invariants(section, index, key, value, code):
     with pytest.raises(InvalidDrawing) as err:
         checked(raw)
     assert code in {i.code for i in err.value.issues}
+
+
+def test_optional_checks_follow_the_plan_rules():
+    raw = json.loads(BASE.read_bytes())
+    raw["walls"].append({"id": "wall_bar", "start": [6000, 200], "end": [6000, 3000], "thickness_mm": 100})
+    drawing = Drawing.model_validate_json(json.dumps(raw))
+    rules = json.loads(REQ.read_bytes())
+    validate(drawing, Requirements.model_validate(rules), catalog())  # walls may cross rooms by default
+
+    strict = Requirements.model_validate({**rules, "checks": {"rooms_clear_of_walls": True}})
+    with pytest.raises(InvalidDrawing) as err:
+        validate(drawing, strict, catalog())
+    assert {i.code for i in err.value.issues} == {"room_wall"}
+
+    raw = json.loads(BASE.read_bytes())
+    raw["blocks"][1]["position"] = raw["blocks"][0]["position"]
+    stacked = Drawing.model_validate_json(json.dumps(raw))
+    with pytest.raises(InvalidDrawing) as err:
+        validate(stacked, Requirements.model_validate(rules), catalog())
+    assert "block_overlap" in {i.code for i in err.value.issues}
+    relaxed = Requirements.model_validate({**rules, "checks": {"fixtures_clear_of_each_other": False}})
+    validate(stacked, relaxed, catalog())
+
+
+def test_custom_fixture_bounds_room_and_overlap_validation(tmp_path):
+    raw = json.loads(BASE.read_bytes())
+    raw["custom_fixtures"] = [{
+        "id": "custom_counter",
+        "name": "Custom counter",
+        "category": "equipment",
+        "width_mm": 1800,
+        "depth_mm": 650,
+        "position": [7000, 7500],
+        "rotation_deg": 90,
+        "room_id": "room_kitchen",
+    }]
+    drawing = checked(raw)
+    fixture = drawing.custom_fixtures[0]
+    assert fixture.width_mm == 1800 and fixture.depth_mm == 650
+
+    entities = model_outlines(drawing, catalog())
+    outline = next(item for item in entities if item["id"] == "custom_counter")
+    assert outline == {
+        "id": "custom_counter", "kind": "custom_fixture", "label": "Custom counter",
+        "outline": [(6675.0, 6600.0), (7325.0, 6600.0),
+                    (7325.0, 8400.0), (6675.0, 8400.0)],
+    }
+
+    exporter.export(drawing, catalog(), tmp_path)
+    doc = ezdxf.readfile(tmp_path / "drawing.dxf")
+    custom_insert = doc.modelspace().query('INSERT[layer=="A-EQPM"]')[-1]
+    assert custom_insert.dxf.name == "DF_CUSTOM_FIXTURE_001"
+    assert len(list(doc.blocks.get(custom_insert.dxf.name).query("LWPOLYLINE"))) == 1
+    assert not doc.audit().errors
+    assert (tmp_path / "preview.svg").is_file()
+    assert (tmp_path / "drawing.pdf").is_file()
+    selected = selection_map(drawing, catalog(), tmp_path / "drawing.dxf")
+    assert any(entity["id"] == "custom_counter" for entity in selected["entities"])
+    selected_by_id = {entity["id"]: entity for entity in selected["entities"]}
+    assert selected_by_id["label_dining"]["kind"] == "annotation"
+    assert selected_by_id["dim_width"]["kind"] == "dimension"
+    assert len(selected_by_id["label_dining"]["outline"]) == 4
+    assert len(selected_by_id["dim_width"]["outline"]) == 4
+
+    for position, room_id, code in (
+        ([11750, 7500], "room_kitchen", "custom_fixture_bounds"),
+        ([5000, 1800], "room_dining", "custom_fixture_overlap"),
+        ([7000, 7500], "missing_room", "custom_fixture_room"),
+    ):
+        invalid = json.loads(json.dumps(raw))
+        invalid["custom_fixtures"][0]["position"] = position
+        invalid["custom_fixtures"][0]["room_id"] = room_id
+        with pytest.raises(InvalidDrawing) as err:
+            checked(invalid)
+        assert code in {issue.code for issue in err.value.issues}
 
 
 def test_wrong_dimensions():
@@ -175,6 +317,7 @@ def test_offline_exports_and_edit(tmp_path, monkeypatch):
     generate(BASE, REQ, repeat)
     assert before == {p.name: p.read_bytes() for p in original.iterdir()}
     expected = json.loads(BASE.read_bytes())
+    expected["custom_fixtures"] = []
     expected["doors"][0]["offset_mm"] = 4000
     assert json.loads((edited / "drawing.json").read_bytes()) == expected
 

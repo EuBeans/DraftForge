@@ -1,17 +1,18 @@
 {
-  "scanned_at": "2026-12-01",
+  "scanned_at": "2026-12-02",
   "signals": {
-    "design_system_file": null,
-    "font_stack": "No frontend package, HTML entry point, or font imports",
-    "palette": "No existing CSS palette or design tokens",
-    "motion": "No frontend or motion dependency",
-    "spacing": "No existing frontend spacing scale",
-    "framework": "No frontend yet; architecture specifies React, TypeScript, and Vite"
+    "design_system_file": "design.md (project root, locked system: \"Drafting table\")",
+    "font_stack": "Geist Variable + IBM Plex Sans Variable + Geist Mono Variable via @fontsource-variable (frontend/package.json)",
+    "palette": "tokens.css semantic roles aliasing Radix Themes scales; palettes technical (indigo/slate), blueprint (blue/slate), graphite (brown/sand)",
+    "motion": "No motion library; CSS transitions/keyframes with --ease-* and --dur-* tokens",
+    "spacing": "4 pt --space-* scale in tokens.css",
+    "framework": "React 19 + TypeScript + Vite 8 + Radix Themes 3"
   },
-  "preserve": [],
-  "introduce": [
-    "Quiet theme tokens",
-    "Workbench macrostructure",
-    "Responsive interaction and state patterns"
-  ]
+  "preserve": [
+    "design.md system",
+    "tokens.css",
+    "Radix Themes component layer",
+    "font stack"
+  ],
+  "introduce": []
 }

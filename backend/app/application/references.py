@@ -33,6 +33,25 @@ def _describe(d: Drawing, entity_id: str) -> str | None:
             room = f", in room {block.room_id}" if block.room_id else ""
             return (f"- block {block.id} ({block.block_id}): position ({_fmt(block.position[0])}, "
                     f"{_fmt(block.position[1])}) mm, rotation {_fmt(block.rotation_deg)} deg{room}")
+    for fixture in d.custom_fixtures:
+        if fixture.id == entity_id:
+            room = f", in room {fixture.room_id}" if fixture.room_id else ""
+            size = (f"{_fmt(fixture.width_mm)} mm diameter circle" if fixture.shape == "circle"
+                    else f"{_fmt(fixture.width_mm)} x {_fmt(fixture.depth_mm)} mm")
+            return (f"- custom_fixture {fixture.id} \"{fixture.name}\": {size}, position "
+                    f"({_fmt(fixture.position[0])}, {_fmt(fixture.position[1])}) mm, "
+                    f"rotation {_fmt(fixture.rotation_deg)} deg{room}")
+    for annotation in d.annotations:
+        if annotation.id == entity_id:
+            return (f"- annotation {annotation.id} \"{annotation.text}\": position "
+                    f"({_fmt(annotation.position[0])}, {_fmt(annotation.position[1])}) mm")
+    for dimension in d.dimensions:
+        if dimension.id == entity_id:
+            length = ((dimension.end[0] - dimension.start[0]) ** 2
+                      + (dimension.end[1] - dimension.start[1]) ** 2) ** 0.5
+            return (f"- dimension {dimension.id}: {_fmt(length)} mm from "
+                    f"({_fmt(dimension.start[0])}, {_fmt(dimension.start[1])}) mm to "
+                    f"({_fmt(dimension.end[0])}, {_fmt(dimension.end[1])}) mm")
     return None
 
 
