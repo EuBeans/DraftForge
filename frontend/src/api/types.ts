@@ -24,6 +24,13 @@ export interface RunIssue {
   severity: string
 }
 
+export interface RunTraceStep {
+  kind: 'model' | 'tool' | 'note'
+  name: string
+  detail: string
+  ok: boolean
+}
+
 export interface AgentRun {
   id: string
   project_id: string
@@ -34,6 +41,7 @@ export interface AgentRun {
   status: string
   summary: string | null
   issues: RunIssue[]
+  trace?: RunTraceStep[]
   created_at: string
   updated_at: string
 }
@@ -131,12 +139,16 @@ export interface Wall extends Entity {
   start: [number, number]
   end: [number, number]
   thickness_mm: number
+  line_style?: 'continuous' | 'dashed'
 }
 
 export interface Room extends Entity {
   name: string
   min: [number, number]
   max: [number, number]
+  outline?: [number, number][]
+  line_style?: 'continuous' | 'dashed'
+  hatch?: 'none' | 'solid' | 'diagonal'
 }
 
 export interface Door extends Entity {
@@ -268,4 +280,25 @@ export interface ApiErrorPayload {
   code?: string
   message?: string
   details?: unknown
+}
+
+export type RoomSide = 'north' | 'south' | 'east' | 'west'
+
+/** Split a host room: the new room takes `size_mm` from `side`, behind a partition with a door. */
+export interface RoomRequest {
+  host_room_id: string
+  name: string
+  side: RoomSide
+  size_mm: number
+  partition_mm?: number
+  door?: boolean
+}
+
+export interface RoomPlan {
+  room_id: string
+  operations: ManualOperation[]
+  moved_ids: string[]
+  unplaced_ids: string[]
+  valid: boolean
+  issues: RunIssue[]
 }

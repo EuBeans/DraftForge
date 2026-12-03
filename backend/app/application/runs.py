@@ -42,6 +42,7 @@ async def execute_run(
         result = await RunCoordinator(provider, policy=policy).run(
             prompt, drawing, requirements, output,
         )
+        trace = [step.model_dump(mode="json") for step in result.trace]
         if result.status == RunStatus.SUCCEEDED:
             drawing_path = output / "drawing.json"
             requirements_path = output / "requirements.json"
@@ -59,6 +60,7 @@ async def execute_run(
                 revision_id=revision_id,
                 drawing_json=saved_drawing.model_dump_json(exclude_none=True),
                 requirements_json=saved_requirements.model_dump_json(exclude_none=True),
+                trace=trace,
             )
             return
 
@@ -71,6 +73,7 @@ async def execute_run(
             revision_id=revision_id,
             drawing_json="",
             requirements_json="",
+            trace=trace,
         )
     except (ProviderError, OSError, ValueError, ValidationError, DXFError) as exc:
         projects.cleanup_candidate(project_id, revision_id)

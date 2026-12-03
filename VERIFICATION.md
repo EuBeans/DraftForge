@@ -203,3 +203,63 @@ Uvicorn smoke check: launched `app.main:app` on `127.0.0.1:8000`; `GET
 Host, external Origin and non-loopback peer.
 
 **Final test result:** 77 passed, 0 failed, 0 skipped; 552 dependency warnings.
+
+## Room planner and user/AI parity evidence (live vLLM)
+
+Model: `qwen3.8-27b` on the local vLLM server (`VLLM_BASE_URL=http://127.0.0.1:6006`).
+Every trial ran the real `RunCoordinator` against a copy of the "Coffee shop test"
+revision (kitchen 11600 x 2600 mm, 16-seat rule), with each tool call traced.
+Nothing was published by these trials. Qwen samples at temperature 0.6, so tool
+sequences vary between runs.
+
+- `POST /room-plan`, kitchen east 2000 mm: valid. It moves `k2` (the fridge whose
+  overlap broke the earlier "add toilet room" run). South 2400 mm returns 422
+  `invalid_room` and names the maximum depth (2150 mm).
+- "add a toilet room in the kitchen", before the guards: 1 of 2 trials used
+  `add_room` and succeeded. The other hand-built an overlapping room and exhausted
+  the model-call budget. An earlier live API run duplicated the room.
+- The same prompt after the duplicate-name guard, the `add_room` hint on failed
+  hand-built rooms and the prompt tightening: 3 of 3 trials succeeded via
+  `add_room`, each with exactly one toilet room. One also placed a toilet
+  fixture inside it.
+- "add two more tables" with `seat_count: 16`, before atomic rules: the rule
+  change was rejected because the drawing still had 16 seats. Qwen asked with
+  three answer options. A second trial lost its budget sending `operations` as a
+  JSON string.
+- After `update_plan_rules` accepted `operations` and the registry accepted
+  JSON-string arrays: 3 of 3 trials succeeded with the summary
+  "Plan rules changed: 24 seats, note."
+- Browser: in the Room tool, clicking inside the kitchen opened the split popover.
+  It showed "Fits. Moves 1 fixture (k2) to make room." and a ghost outline. A
+  7900 mm depth showed the planner's maximum-depth error.
+
+**Test result:** backend 120 passed; frontend 52 passed; `tsc -b` and oxlint clean.
+
+## Agent eval harness and tool-call trace evidence (live vLLM)
+
+`python -m app.cli eval --provider vllm` against `qwen3.8-27b` (vLLM, local) on the
+7 synthetic cases in `fixtures/agent-evals.json`. Each line is one full-suite run.
+
+| Pass | Changes before the run | Result | Model calls |
+|---|---|---|---|
+| 1 | Harness only | 3/7 | 42 |
+| 3 | Catalog in `get_drawing_state`, efficiency/catalog-first prompt, leaked Qwen XML call recovery, "to fit, set position to [x, y]" hints | 7/7 | 27 |
+| 4 | none (repeat) | 5/7 | — |
+| 5 | Move hint subtracts wall bodies; `add_room` hint scoped to new rooms | 5/7 | 42 |
+| 6 | Repair of array items left unclosed (`…"entity": {…}, {"action": …`); JSON error now names the position | 6/7 | 29 |
+| 7 | none (repeat) | 6/7 | 31 |
+
+- Pass 5 failures: Qwen resent the same `operations` text 8 times, with an operation that
+  closed its `entity` but not itself. The old error ("check that every { and [ is
+  closed") gave no location, and bracket balancing cannot fix a missing brace in the middle of the text. Captured
+  text now repairs to the intended 4 operations (`test_vllm_repairs_miscounted_brackets_in_stringified_arguments`).
+- Remaining failures (passes 6–7, one per run, different cases): `restaurant-add-room`
+  hand-built office walls instead of calling `add_room`, and `studio-ambiguous` placed
+  6+ fixtures and kept trading one validation error for another (a wall overlap, then a non-catalog
+  `table_round`) until the 3-correction budget ran out. The hints were correct in both
+  traces. This is model variance, not a tool fault.
+- The web run card stores and shows the same step trace (`agent_runs.trace_json`,
+  additive migration); `test_api` asserts the scripted run returns a rejected and then an
+  accepted `apply_operations` step.
+
+**Test result:** backend 132 passed.

@@ -6,6 +6,7 @@ Base /api. IDs server-generated UUIDs in application persistence; fixture entity
 | Method | Path | Purpose |
 |---|---|---|
 | POST | /projects | Create {name,inference_policy,drawing,requirements}; policy defaults to LOCAL_ONLY; drawing and requirements are validated and saved as the initial revision |
+| POST | /projects/{id}/inference-policy | Change {inference_policy} between runs (409 while a run is active); the change is recorded in the conversation |
 | POST | /drafts | Start a provider-backed first-plan draft from {name,brief,inference_policy,provider_id}; draft remains separate from projects until accepted |
 | GET | /drafts/{id} | Clarification/review status, conversation, validation issues and candidate drawing |
 | POST | /drafts/{id}/answer | Add an answer to a pending clarification and continue the bounded draft workflow |
@@ -64,12 +65,20 @@ From 48rem up, a resizable chat rail (20–36rem, default 24rem; drag, arrow key
   their contents in the browser and sends the parsed payload to `POST /projects`;
   filesystem paths are never sent to the API.
 - Project policy defaults to `LOCAL_ONLY`. Cloud authorization is an explicit
-  checkbox at project creation. The provider selector only shows profiles
-  returned by the local API and filters cloud profiles out for local-only
-  projects.
+  checkbox at project creation, or later an explicit "Allow cloud for this
+  project" button shown when a cloud model is picked in the chat box ("Make
+  local-only" reverses it). The provider selector shows every profile returned
+  by the local API, labelled local or cloud; a cloud pick keeps the composer
+  locked until the project allows cloud. Provider health refreshes
+  automatically (window focus, menu open, every 30 s).
 - Run status is polled from `GET /runs/{id}`. The UI does not invent progress;
   it shows actual status, provider/model, run summary, validation errors and
   warnings. Failed runs leave the last committed preview available.
+  A finished run card has a collapsed "N model calls · M tool calls" disclosure
+  listing the recorded step trace, with rejected tool calls highlighted. Runs
+  that stopped on a budget, deadline, output limit or export failure offer
+  **Try again**, which resends the original request (never a nested retry
+  prompt); validation failures offer **Ask AI to resolve**.
 - The SVG is displayed as an image, not injected into the DOM. Undo/Redo
   immediately activate the neighbouring saved drawing; DXF/PDF downloads follow it.
   Undo uses Ctrl/Cmd+Z; Redo uses Ctrl/Cmd+Shift+Z or Ctrl+Y. Keyboard shortcuts
@@ -81,6 +90,11 @@ From 48rem up, a resizable chat rail (20–36rem, default 24rem; drag, arrow key
   properties and deletes selected entities; invalid geometry or dependency-
   breaking deletes are rejected by the backend. Custom fixtures expose their
   name, category, rectangular footprint, position, rotation and room assignment.
+  Fixture inspectors can create copies, mirror copies across the building
+  centerlines, or make a linear array; the resulting entities are validated as
+  one atomic edit. Room inspectors edit orthogonal outlines, line styles and
+  fills; wall inspectors edit continuous/dashed line style. Automatic room
+  splitting remains limited to rectangular host rooms.
   Doors/windows expose width and wall offset; height is not represented in this
   2D model. Dimensions expose explicit endpoints and offset, with measured
   length shown as derived data.

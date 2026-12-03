@@ -13,8 +13,10 @@ def _fmt(value: float) -> str:
 def _describe(d: Drawing, entity_id: str) -> str | None:
     for room in d.rooms:
         if room.id == entity_id:
-            return (f"- room {room.id} \"{room.name}\": min ({_fmt(room.min[0])}, "
-                    f"{_fmt(room.min[1])}) mm, max ({_fmt(room.max[0])}, {_fmt(room.max[1])}) mm")
+            bounds = (f"min ({_fmt(room.min[0])}, {_fmt(room.min[1])}) mm, "
+                      f"max ({_fmt(room.max[0])}, {_fmt(room.max[1])}) mm")
+            outline = (f", orthogonal outline {room.outline} mm" if room.outline is not None else "")
+            return f"- room {room.id} \"{room.name}\": {bounds}{outline}"
     for wall in d.walls:
         if wall.id == entity_id:
             return (f"- wall {wall.id}: start ({_fmt(wall.start[0])}, {_fmt(wall.start[1])}) mm, "

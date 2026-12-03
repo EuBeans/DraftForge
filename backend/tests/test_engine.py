@@ -1,4 +1,5 @@
 import json
+import re
 import socket
 from xml.etree import ElementTree
 
@@ -118,19 +119,121 @@ def test_catalog_exports_general_building_fixtures():
     symbols = catalog()
     generic_ids = {
         "bed_single", "bed_double", "sofa_2", "desk", "chair",
-        "wardrobe", "toilet", "sink",
+        "wardrobe", "toilet", "sink", "column_square", "column_round",
     }
     assert generic_ids <= symbols.keys()
+    assert (symbols["column_square"].width_mm, symbols["column_square"].height_mm) == (300, 300)
+    assert (symbols["column_round"].width_mm, symbols["column_round"].height_mm) == (300, 300)
 
     doc = generator.build(Drawing.model_validate_json(BASE.read_bytes()), symbols)
-    for symbol_id in generic_ids:
+    for symbol_id in generic_ids - {"column_round"}:
         assert len(list(doc.blocks.get(symbol_id))) >= 2
+    assert len(list(doc.blocks.get("column_round").query("CIRCLE"))) == 1
     assert not doc.audit().errors
+
+
+def test_straight_stair_is_a_validated_catalog_block_with_treads_and_direction(tmp_path):
+    symbols = catalog()
+    stair = symbols["stair_straight"]
+    assert (stair.width_mm, stair.height_mm) == (1000, 4400)
+    assert "not a code-checked stair" in stair.description
+
+    raw = json.loads(BASE.read_bytes())
+    raw["blocks"].append({
+        "id": "stair_1", "block_id": "stair_straight",
+        "position": [10000, 3000], "rotation_deg": 0, "room_id": "room_dining",
+    })
+    drawing = checked(raw)
+    exporter.export(drawing, symbols, tmp_path)
+
+    doc = ezdxf.readfile(tmp_path / "drawing.dxf")
+    stair_symbol = doc.blocks.get("stair_straight")
+    assert len(list(stair_symbol.query("LWPOLYLINE"))) == 1
+    assert len(list(stair_symbol.query("LINE"))) == 14
+    assert [entity.dxf.text for entity in stair_symbol.query("TEXT")] == ["UP"]
+    assert any(entity.dxf.name == "stair_straight" for entity in doc.modelspace().query("INSERT"))
+    assert not doc.audit().errors
+    assert (tmp_path / "preview.svg").is_file()
+    assert (tmp_path / "drawing.pdf").is_file()
+
+
+def test_orthogonal_l_room_validates_and_exports_its_outline(tmp_path):
+    raw = json.loads(BASE.read_bytes())
+    outline = [[200, 200], [11800, 200], [11800, 3000], [9000, 3000],
+               [9000, 5400], [200, 5400]]
+    raw["rooms"][0]["outline"] = outline
+    schema("drawing").validate(raw)
+    drawing = checked(raw)
+    assert drawing.rooms[0].outline == [tuple(point) for point in outline]
+
+    exporter.export(drawing, catalog(), tmp_path)
+    doc = ezdxf.readfile(tmp_path / "drawing.dxf")
+    room_lines = list(doc.modelspace().query('LWPOLYLINE[layer=="A-ROOM"]'))
+    assert sorted(len(entity.get_points("xy")) for entity in room_lines) == [4, 6]
+    assert doc.layers.get("A-ROOM").dxf.linetype == "DASHED"
+    selected = selection_map(drawing, catalog(), tmp_path / "drawing.dxf")
+    room = next(entity for entity in selected["entities"] if entity["id"] == "room_dining")
+    assert len(room["outline"]) == 6
+
+    operation = {"operations": [{
+        "action": "update", "entity_type": "room", "entity": raw["rooms"][0],
+    }]}
+    schema("operations").validate(operation)
+    Batch.model_validate_json(json.dumps(operation))
+
+
+def test_room_outline_rejects_nonorthogonal_and_self_intersecting_shapes():
+    raw = json.loads(BASE.read_bytes())
+    raw["rooms"][0]["outline"] = [[200, 200], [11800, 200], [11800, 3000],
+                                  [9000, 2500], [9000, 5400], [200, 5400]]
+    with pytest.raises(ValidationError, match="axis-aligned"):
+        Drawing.model_validate_json(json.dumps(raw))
+
+    raw["rooms"][0]["outline"] = [
+        [200, 200], [11800, 200], [11800, 5400], [200, 5400], [200, 3000],
+        [9000, 3000], [9000, 4400], [4000, 4400], [4000, 1200], [11800, 1200],
+        [200, 1200],
+    ]
+    drawing = Drawing.model_validate_json(json.dumps(raw))
+    with pytest.raises(InvalidDrawing) as err:
+        validate(drawing, Requirements.model_validate_json(REQ.read_bytes()), catalog())
+    assert "room_outline" in {issue.code for issue in err.value.issues}
+
+
+def test_room_hatch_and_wall_line_styles_export_as_editable_dxf(tmp_path):
+    raw = json.loads(BASE.read_bytes())
+    raw["rooms"][0]["hatch"] = "diagonal"
+    raw["rooms"][0]["line_style"] = "continuous"
+    raw["walls"][0]["line_style"] = "dashed"
+    schema("drawing").validate(raw)
+    exporter.export(checked(raw), catalog(), tmp_path)
+
+    doc = ezdxf.readfile(tmp_path / "drawing.dxf")
+    room_lines = list(doc.modelspace().query('LWPOLYLINE[layer=="A-ROOM"]'))
+    wall_lines = list(doc.modelspace().query('LWPOLYLINE[layer=="A-WALL"]'))
+    assert any(entity.dxf.linetype == "CONTINUOUS" for entity in room_lines)
+    assert any(entity.dxf.linetype == "DASHED" for entity in wall_lines)
+    assert len(list(doc.modelspace().query('HATCH[layer=="A-ROOM"]'))) == 1
+    assert not doc.audit().errors
+
+
+def test_validator_flags_near_miss_partition_junctions():
+    raw = json.loads(BASE.read_bytes())
+    raw["walls"].append({
+        "id": "wall_near_miss", "start": [2000, 1000], "end": [2000, 5300],
+        "thickness_mm": 200,
+    })
+    drawing = Drawing.model_validate_json(json.dumps(raw))
+    with pytest.raises(InvalidDrawing) as err:
+        validate(drawing, Requirements.model_validate_json(REQ.read_bytes()), catalog())
+    assert "wall_junction" in {issue.code for issue in err.value.issues}
 
 
 @pytest.mark.parametrize("section,key,value", [
     ("blocks", "rotation_deg", False), ("blocks", "rotation_deg", 45),
     ("blocks", "room_id", None), ("rooms", "extra", 1), ("walls", "start", [1]),
+    ("walls", "line_style", "dotted"), ("rooms", "hatch", "crosshatch"),
+    ("rooms", "outline", None),
     ("windows", "width_mm", "1200"), ("annotations", "text", ""),
 ])
 def test_both_contracts_reject(section, key, value):
@@ -287,6 +390,17 @@ def test_rotation_changes_effective_bounds():
     checked(raw)
 
 
+def test_fixture_overshoot_states_a_position_that_fits():
+    raw = json.loads(BASE.read_bytes())
+    raw["blocks"][-1].update(position=[11000, 8150], rotation_deg=90)
+    with pytest.raises(InvalidDrawing) as caught:
+        checked(raw)
+    hint = next(i.message for i in caught.value.issues if i.code == "block_room")
+    position = re.search(r"set position to \[([-\d.]+), ([-\d.]+)\]", hint)
+    raw["blocks"][-1]["position"] = [float(position[1]), float(position[2])]
+    checked(raw)
+
+
 def test_batch_validated_as_whole():
     base = checked(json.loads(BASE.read_bytes()))
     ops = [{"action": "delete", "entity_type": "wall", "id": "wall_s"}]
@@ -319,6 +433,11 @@ def test_offline_exports_and_edit(tmp_path, monkeypatch):
     expected = json.loads(BASE.read_bytes())
     expected["custom_fixtures"] = []
     expected["doors"][0]["offset_mm"] = 4000
+    for wall in expected["walls"]:
+        wall["line_style"] = "continuous"
+    for room in expected["rooms"]:
+        room["line_style"] = "dashed"
+        room["hatch"] = "none"
     assert json.loads((edited / "drawing.json").read_bytes()) == expected
 
     for folder, hinge_x in [(original, 5100), (edited, 4100)]:

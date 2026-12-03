@@ -1,6 +1,7 @@
 """Local inference through a loopback vLLM server using its OpenAI-compatible chat/tool API."""
 
 import json
+import re
 
 import httpx
 
@@ -166,10 +167,35 @@ class VLLMProvider:
                     decoded[key] = repaired
         return decoded
 
+    def _recover_leaked_call(self, text: str, schemas: dict[str, dict]) -> ToolCall | None:
+        """Recover one Qwen XML-style call (<function=name><parameter=key>value) the server's tool
+        parser left in plain text. Only allowlisted tool names and declared parameters are kept."""
+        if "<tool_call>" not in text and "<function=" not in text:
+            return None
+        tags = re.findall(r"<(function|parameter)=([A-Za-z_][\w]*)>", text)
+        name = next((value for _, value in tags if value in schemas), None)
+        if name is None:
+            return None
+        properties = schemas[name].get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        arguments: dict[str, object] = {}
+        pattern = r"<parameter=(\w+)>(.*?)(?=</parameter>|<parameter=|</function>|</tool_call>|$)"
+        for key, value in re.findall(pattern, text, flags=re.DOTALL):
+            if key != name and key in properties:
+                arguments[key] = value.strip()
+        arguments = self._decode_nested(arguments, schemas[name])
+        required = schemas[name].get("required")
+        if isinstance(required, list) and any(key not in arguments for key in required):
+            return None
+        self._call_counter += 1
+        return ToolCall(id=f"vllm_call_{self._call_counter}", name=name, arguments=arguments)
+
     @staticmethod
     def _balance_brackets(text: str) -> str:
         # Local models sometimes miscount closing brackets in long nested JSON. Insert missing
         # closers and drop unmatched ones (outside string literals); domain validation still applies.
+        # A "{" right after a comma inside an object is never valid JSON: the model forgot to close
+        # the previous array item (e.g. `{"entity": {...}, {"action": ...`), so close it there.
         pairs = {"}": "{", "]": "["}
         closers = {"{": "}", "[": "]"}
         out: list[str] = []
@@ -188,6 +214,14 @@ class VLLMProvider:
             if ch == '"':
                 in_string = True
             elif ch in closers:
+                if ch == "{" and stack and stack[-1] == "{" and "[" in stack:
+                    comma = len(out)
+                    while comma and out[comma - 1].isspace():
+                        comma -= 1
+                    if comma and out[comma - 1] == ",":
+                        while stack[-1] == "{":
+                            stack.pop()
+                            out.insert(comma - 1, "}")
                 stack.append(ch)
             elif ch in pairs:
                 if pairs[ch] not in stack:
@@ -233,6 +267,10 @@ class VLLMProvider:
                 arguments = self._decode_nested(arguments, schemas.get(name))
             content.append(ToolCall(id=f"vllm_call_{self._call_counter}", name=name,
                                     arguments=arguments, arguments_error=error))
+        if not raw_calls and isinstance(text, str):
+            leaked = self._recover_leaked_call(text, schemas)
+            if leaked is not None:
+                content = [leaked]
         has_calls = any(isinstance(b, ToolCall) for b in content)
         if choice.get("finish_reason") == "length" and not has_calls:
             finish = "max_tokens"

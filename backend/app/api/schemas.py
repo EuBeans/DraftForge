@@ -8,6 +8,7 @@ from ..agent.orchestrator import InferencePolicy
 from ..domain.drawing import Drawing, Requirements
 from ..domain.entities import Id, Model
 from ..domain.operations import Batch
+from ..geometry.layout import RoomRequest
 
 
 class RequestModel(Model):
@@ -112,6 +113,30 @@ class ManualEditRequest(RequestModel):
         if self.batch is None and self.requirements is None:
             raise ValueError("provide a batch, requirements, or both")
         return self
+
+
+class RoomPlanRequest(RequestModel):
+    base_revision_id: str
+    room: RoomRequest
+
+    @field_validator("base_revision_id")
+    @classmethod
+    def valid_base_revision(cls, value: str) -> str:
+        return str(UUID(value))
+
+
+class PolicyUpdate(RequestModel):
+    inference_policy: InferencePolicy
+
+    @field_validator("inference_policy", mode="before")
+    @classmethod
+    def parse_policy(cls, value):
+        if isinstance(value, str):
+            try:
+                return InferencePolicy(value)
+            except ValueError as exc:
+                raise ValueError("inference_policy must be LOCAL_ONLY or CLOUD_ALLOWED") from exc
+        return value
 
 
 class GenerateRequest(RequestModel):

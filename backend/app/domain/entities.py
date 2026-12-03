@@ -28,12 +28,35 @@ class Wall(Entity):
     start: Point
     end: Point
     thickness_mm: Size
+    line_style: Literal["continuous", "dashed"] = "continuous"
 
 
 class Room(Entity):
     name: Label
     min: Point
     max: Point
+    outline: list[Point] | None = Field(default=None, min_length=4, max_length=100)
+    line_style: Literal["continuous", "dashed"] = "dashed"
+    hatch: Literal["none", "solid", "diagonal"] = "none"
+
+    @model_validator(mode="after")
+    def validate_outline(self) -> Self:
+        if self.outline is None:
+            if "outline" in self.model_fields_set:
+                raise ValueError("omit outline when the room is rectangular")
+            return self
+        if self.outline[0] == self.outline[-1]:
+            raise ValueError("omit the repeated closing point from outline")
+        for start, end in zip(self.outline, [*self.outline[1:], self.outline[0]]):
+            if start == end or (start[0] != end[0] and start[1] != end[1]):
+                raise ValueError("room outline edges must be nonzero and axis-aligned")
+        bounds = (
+            min(point[0] for point in self.outline), min(point[1] for point in self.outline),
+            max(point[0] for point in self.outline), max(point[1] for point in self.outline),
+        )
+        if bounds != (*self.min, *self.max):
+            raise ValueError("room min and max must match the outline bounds")
+        return self
 
 
 class Window(Entity):

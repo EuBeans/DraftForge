@@ -242,6 +242,23 @@ def test_vllm_tool_calls_correction_and_pairing_end_to_end(tmp_path):
     assert all("hidden" not in json.dumps(b) for b in chats)
 
 
+def test_vllm_recovers_tool_call_leaked_as_qwen_xml_text(tmp_path):
+    operations = json.dumps(VALID["operations"])
+    transport, _ = vllm_server([
+        vllm_reply(f"<tool_call>\n<function=apply_operations>\n<parameter=operations>\n{operations}\n"
+                   "</parameter>\n</function>\n</tool_call>"),
+        vllm_reply("Entrance moved."),
+    ])
+    provider = vllm_provider(transport)
+    asyncio.run(provider.health_check())
+
+    result = run(provider, tmp_path / "out")
+
+    assert result.status == RunStatus.SUCCEEDED, result
+    assert (result.model_calls, result.tool_calls) == (2, 1)
+    assert not any(step.name == "tool_nudge" for step in result.trace)
+
+
 @pytest.mark.parametrize("models, probe_status, reason", [
     ({"data": [{"id": "other-model"}]}, 200, "does not serve qwen-local"),
     (VLLM_MODELS, 400, "--enable-auto-tool-choice"),
@@ -260,7 +277,10 @@ def test_vllm_decodes_stringified_nested_tool_arguments(tmp_path):
 
     drawing, requirements = models()
     # qwen3_coder returns $ref-typed parameters as JSON strings rather than objects.
-    arguments = {"drawing": drawing.model_dump_json(), "requirements": requirements.model_dump_json()}
+    arguments = {
+        "drawing": drawing.model_dump_json(exclude_none=True),
+        "requirements": requirements.model_dump_json(exclude_none=True),
+    }
     transport, seen = vllm_server([
         vllm_reply("<tool_call>\n<parameter=submit_plan>"),
         vllm_reply(tool_calls=[fn("submit_plan", arguments)], finish_reason="tool_calls"),
@@ -287,6 +307,10 @@ def test_vllm_repairs_miscounted_brackets_in_stringified_arguments():
         decoded = VLLMProvider._decode_nested({"operations": text}, schema)["operations"]
         assert decoded[0]["entity"]["position"] == [4500, 3000], text
     assert VLLMProvider._decode_nested({"operations": "[not json"}, schema) == {"operations": "[not json"}
+    # Observed from Qwen: an item closes its "entity" but not itself before the next item starts.
+    unclosed = '[{"action": "create", "entity": {"id": "a1", "text": "x, {y"}, {"action": "create", "entity": {"id": "a2"}}]'
+    decoded = VLLMProvider._decode_nested({"operations": unclosed}, schema)["operations"]
+    assert [item["entity"]["id"] for item in decoded] == ["a1", "a2"]
 
 
 def test_vllm_output_limit_and_endpoint_policy(tmp_path):

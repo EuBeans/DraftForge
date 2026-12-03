@@ -9,9 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..application.artifacts import publish_bundle
 from ..cad.blocks import catalog
-from ..domain.drawing import Drawing, Requirements, with_footprint
+from ..domain.drawing import Drawing, Requirements, describe_rule_changes, with_footprint
 from ..domain.entities import Annotation, Block, CustomFixture, Dimension, Door, Room, Wall, Window
 from ..domain.operations import Batch, Delete, working_copy
+from ..geometry.layout import RoomRequest, carve_room
 from ..persistence.repository import Repository
 from ..validation.validator import InvalidDrawing, validate
 from .errors import ApplicationError
@@ -108,35 +109,6 @@ def _history_label(batch: Batch, base: Drawing) -> str:
     if _GENERATED_ID.fullmatch(name):
         return f"{action} {kind}{detail}"
     return f"{action} {kind}: {name.replace('_', ' ')}{detail}"
-
-
-_CHECK_LABELS = {
-    "rooms_clear_of_walls": ("walls may cross rooms", "rooms must stay clear of walls"),
-    "rooms_clear_of_each_other": ("rooms may overlap", "rooms may not overlap"),
-    "fixtures_inside_rooms": ("fixtures may leave their room", "fixtures stay inside their room"),
-    "fixtures_clear_of_walls": ("fixtures may touch walls", "fixtures stay clear of walls"),
-    "fixtures_clear_of_each_other": ("fixtures may overlap", "fixtures may not overlap"),
-}
-
-
-def _rules_label(old: Requirements, new: Requirements) -> str:
-    changes = []
-    if (old.width_mm, old.height_mm) != (new.width_mm, new.height_mm):
-        changes.append(f"footprint {new.width_mm:g} × {new.height_mm:g} mm")
-    if old.seat_count != new.seat_count:
-        changes.append("no seat target" if new.seat_count is None else f"{new.seat_count} seats")
-    for field, noun in (("required_room_names", "room"), ("required_block_ids", "fixture"),
-                        ("required_door_ids", "door")):
-        before, after = set(getattr(old, field)), set(getattr(new, field))
-        changes += [f"requires {noun} {item.replace('_', ' ')}" for item in sorted(after - before)]
-        changes += [f"{noun} {item.replace('_', ' ')} optional" for item in sorted(before - after)]
-    for field, (off, on) in _CHECK_LABELS.items():
-        if getattr(old.checks, field) != getattr(new.checks, field):
-            changes.append(on if getattr(new.checks, field) else off)
-    if old.note != new.note:
-        changes.append("note")
-    shown = ", ".join(changes[:3]) + (f" (+{len(changes) - 3} more)" if len(changes) > 3 else "")
-    return f"Changed plan rules: {shown}"
 
 
 class ProjectService:
@@ -249,7 +221,7 @@ class ProjectService:
             publish_bundle(candidate, requirements, catalog(), destination)
             label = _history_label(batch, base_drawing) if batch else ""
             if requirements != base_requirements:
-                rules = _rules_label(base_requirements, requirements)
+                rules = f"Changed plan rules: {describe_rule_changes(base_requirements, requirements)}"
                 label = f"{rules} + {label[0].lower()}{label[1:]}" if label else rules
             return self.repository.commit_manual_revision(
                 project_id=project_id,
@@ -264,6 +236,27 @@ class ProjectService:
             if destination.exists() and not destination.is_symlink():
                 shutil.rmtree(destination)
             raise
+
+    def plan_room(self, *, project_id: str, base_revision_id: str, room: RoomRequest) -> dict:
+        if self.repository.get_project(project_id) is None:
+            raise ApplicationError(404, "project_not_found", "Project not found.")
+        base = self.repository.get_revision(base_revision_id, project_id)
+        if base is None:
+            raise ApplicationError(404, "revision_not_found", "Base revision not found for this project.")
+        drawing = Drawing.model_validate_json(base["drawing_json"])
+        requirements = Requirements.model_validate_json(base["requirements_json"])
+        symbols = catalog()
+        try:
+            plan = carve_room(drawing, symbols, room)
+            candidate = working_copy(drawing, Batch(operations=plan.operations))
+        except ValueError as exc:
+            raise ApplicationError(422, "invalid_room", str(exc)) from exc
+        issues = []
+        try:
+            validate(candidate, requirements, symbols)
+        except InvalidDrawing as exc:
+            issues = [issue.model_dump(mode="json") for issue in exc.issues]
+        return {**plan.model_dump(mode="json", exclude_none=True), "valid": not issues, "issues": issues}
 
     def cleanup_candidate(self, project_id: str, revision_id: str) -> None:
         path = self.artifact_path(project_id, revision_id)

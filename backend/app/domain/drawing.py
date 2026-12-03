@@ -44,3 +44,33 @@ def with_footprint(drawing: Drawing, requirements: Requirements) -> Drawing:
     """The boundary always equals the locked footprint; changing the rules resizes it."""
     return drawing.model_copy(update={"boundary": Boundary(
         width_mm=requirements.width_mm, height_mm=requirements.height_mm)})
+
+
+_CHECK_LABELS = {
+    "rooms_clear_of_walls": ("walls may cross rooms", "rooms must stay clear of walls"),
+    "rooms_clear_of_each_other": ("rooms may overlap", "rooms may not overlap"),
+    "fixtures_inside_rooms": ("fixtures may leave their room", "fixtures stay inside their room"),
+    "fixtures_clear_of_walls": ("fixtures may touch walls", "fixtures stay clear of walls"),
+    "fixtures_clear_of_each_other": ("fixtures may overlap", "fixtures may not overlap"),
+}
+
+
+def describe_rule_changes(old: Requirements, new: Requirements, limit: int | None = 3) -> str:
+    changes = []
+    if (old.width_mm, old.height_mm) != (new.width_mm, new.height_mm):
+        changes.append(f"footprint {new.width_mm:g} × {new.height_mm:g} mm")
+    if old.seat_count != new.seat_count:
+        changes.append("no seat target" if new.seat_count is None else f"{new.seat_count} seats")
+    for field, noun in (("required_room_names", "room"), ("required_block_ids", "fixture"),
+                        ("required_door_ids", "door")):
+        before, after = set(getattr(old, field)), set(getattr(new, field))
+        changes += [f"requires {noun} {item.replace('_', ' ')}" for item in sorted(after - before)]
+        changes += [f"{noun} {item.replace('_', ' ')} optional" for item in sorted(before - after)]
+    for field, (off, on) in _CHECK_LABELS.items():
+        if getattr(old.checks, field) != getattr(new.checks, field):
+            changes.append(on if getattr(new.checks, field) else off)
+    if old.note != new.note:
+        changes.append("note")
+    if limit is None or len(changes) <= limit:
+        return ", ".join(changes)
+    return ", ".join(changes[:limit]) + f" (+{len(changes) - limit} more)"

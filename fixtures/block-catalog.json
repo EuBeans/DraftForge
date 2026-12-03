@@ -26,6 +26,30 @@
       "description": "Synthetic preparation counter"
     },
     {
+      "id": "stair_straight",
+      "category": "equipment",
+      "width_mm": 1000,
+      "height_mm": 4400,
+      "seat_count": 0,
+      "description": "Conceptual straight-run stair footprint with schematic treads and UP direction; footprint only, not a code-checked stair"
+    },
+    {
+      "id": "column_square",
+      "category": "equipment",
+      "width_mm": 300,
+      "height_mm": 300,
+      "seat_count": 0,
+      "description": "Conceptual 300 x 300 mm square column footprint with diagonal marker; not structurally sized"
+    },
+    {
+      "id": "column_round",
+      "category": "equipment",
+      "width_mm": 300,
+      "height_mm": 300,
+      "seat_count": 0,
+      "description": "Conceptual 300 mm diameter round column footprint; not structurally sized"
+    },
+    {
       "id": "bed_single",
       "category": "furniture",
       "width_mm": 900,

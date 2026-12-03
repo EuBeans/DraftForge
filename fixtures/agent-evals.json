@@ -1,0 +1,104 @@
+{
+  "_comment": "Live agent evaluation scenarios for `draftforge eval`. Each case runs against the configured provider; expectations are checked on the published drawing, not on model text.",
+  "cases": [
+    {
+      "id": "studio-room",
+      "input": "studio-shell.json",
+      "requirements": "studio-requirements.json",
+      "prompt": "Lay out one open studio room across the whole shell.",
+      "expect": {
+        "status": [
+          "succeeded"
+        ],
+        "tools_called": [
+          "get_drawing_state"
+        ],
+        "rooms_min": 1
+      }
+    },
+    {
+      "id": "studio-stair",
+      "input": "studio-shell.json",
+      "requirements": "studio-requirements.json",
+      "prompt": "Add one open studio room across the whole shell and a straight stair in the north-east corner going up to a mezzanine.",
+      "expect": {
+        "status": [
+          "succeeded"
+        ],
+        "rooms_min": 1,
+        "blocks_min": {
+          "stair_straight": 1
+        }
+      }
+    },
+    {
+      "id": "studio-desks",
+      "input": "studio-shell.json",
+      "requirements": "studio-requirements.json",
+      "prompt": "This is a design studio. Add one open studio room across the whole shell, then place 4 desks with a chair at each.",
+      "expect": {
+        "status": [
+          "succeeded"
+        ],
+        "rooms_min": 1,
+        "blocks_min": {
+          "desk": 4,
+          "chair": 4
+        }
+      }
+    },
+    {
+      "id": "studio-columns",
+      "input": "studio-shell.json",
+      "requirements": "studio-requirements.json",
+      "prompt": "Add one open studio room across the whole shell and two square columns 6 m apart along the middle of the room.",
+      "expect": {
+        "status": [
+          "succeeded"
+        ],
+        "blocks_min": {
+          "column_square": 2
+        }
+      }
+    },
+    {
+      "id": "studio-ambiguous",
+      "input": "studio-shell.json",
+      "requirements": "studio-requirements.json",
+      "prompt": "what should we add in this studio",
+      "expect": {
+        "status": [
+          "needs_clarification",
+          "succeeded"
+        ]
+      }
+    },
+    {
+      "id": "restaurant-move-door",
+      "input": "restaurant-basic.json",
+      "requirements": "requirements.json",
+      "prompt": "Move the entrance door 1 m to the left along the same wall.",
+      "expect": {
+        "status": [
+          "succeeded"
+        ],
+        "tools_called": [
+          "apply_operations"
+        ]
+      }
+    },
+    {
+      "id": "restaurant-add-room",
+      "input": "restaurant-basic.json",
+      "requirements": "requirements.json",
+      "prompt": "Add a small office room in a free corner of the plan.",
+      "expect": {
+        "status": [
+          "succeeded",
+          "needs_clarification"
+        ],
+        "rooms_min": 3
+      }
+    }
+  ]
+}

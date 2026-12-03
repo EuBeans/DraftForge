@@ -27,7 +27,7 @@ from ..validation.validator import InvalidDrawing, Issue, validate
 
 PLAN_SYSTEM_PROMPT = """Create a preliminary 2D building floor plan from the user's brief.
 Do not assume the building is a restaurant. Support only the supplied canonical
-geometry: rectangular boundary, axis-aligned walls, rectangular named rooms,
+geometry: rectangular boundary, axis-aligned walls, orthogonal named room outlines,
 hosted doors/windows and approved catalog fixtures. Never claim code compliance.
 Do not invent essential dimensions or uses. If an essential value is missing,
 call request_clarification with one focused question. Otherwise submit a complete
@@ -40,17 +40,23 @@ Geometry conventions (millimetres, origin at the boundary's lower-left corner):
 - Walls are centerlines; their full thickness must stay inside the boundary. Inset
   exterior wall centerlines by half the thickness, e.g. a 200 mm wall along the
   bottom of a 12000 x 9000 boundary runs from [100, 100] to [11900, 100].
-- Rooms are clear interior rectangles and must not overlap any wall thickness or
-  each other, e.g. inside those walls a room spans min [200, 200] to max [11800, 8800].
-  An interior partition also has thickness: rooms on each side must stop half its
-  thickness away from its centerline, e.g. a 200 mm partition at y=5500 means rooms
-  end at y=5400 below and start at y=5600 above.
+- Room areas are clear and must not overlap any wall thickness or each other. A room
+  may be rectangular or provide a simple, non-self-intersecting orthogonal
+  outline as [x,y] vertices without repeating the first point; its min/max must match
+  the outline bounds. Omit outline for a rectangle. An interior partition also has
+  thickness: rooms on each side must stop half its thickness away from its centerline.
+- room.line_style is continuous or dashed; room.hatch is none, solid or diagonal.
+  wall.line_style is continuous or dashed. These styles affect drafting appearance,
+  not geometry or code compliance. The automatic add_room planner accepts rectangular
+  host rooms only.
 - requirements.seat_count must equal the sum of seat counts of placed blocks.
   table_4 already includes its four chairs; never add separate chairs around it.
 - Blocks are placed by footprint centre, must sit inside their room and must not
   overlap walls or other blocks. If submit_plan returns issues, each one reports
   measured extents and overshoot in mm; move or resize exactly the named entities
-  by those amounts and resubmit the full plan. Use only these approved block_id values:
+  by those amounts and resubmit the full plan. Copy, mirror and linear-array fixtures
+  by creating new complete block/custom_fixture entities, each with a unique ID and
+  destination room_id. Use only these approved block_id values:
 {catalog}"""
 
 

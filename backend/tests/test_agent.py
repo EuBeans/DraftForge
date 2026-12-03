@@ -54,8 +54,29 @@ def test_scripted_workflow_repairs_then_exports_audited_drawing(tmp_path):
     assert first_tool_result.payload["issues"][0]["code"] == "opening_length"
     assert [tool.name for tool in provider.requests[0].tools] == [
         "get_drawing_state", "apply_operations", "get_available_blocks",
-        "measure_geometry", "validate_drawing", "render_preview", "update_plan_rules",
+        "measure_geometry", "validate_drawing", "render_preview", "add_room",
+        "find_free_position", "update_plan_rules", "request_clarification",
     ]
+
+
+def test_eval_case_checks_scripted_run_and_records_trace():
+    from app.evals import EvalCase, format_report, load_suite, run_case
+
+    assert load_suite(FIXTURES / "agent-evals.json").cases
+    case = EvalCase.model_validate_json(json.dumps({
+        "id": "move-door", "input": "restaurant-basic.json", "requirements": "requirements.json",
+        "prompt": "Move the entrance 1 m left along the same wall.",
+        "expect": {"tools_called": ["apply_operations"], "rooms_min": 2, "blocks_min": {"desk": 1}},
+    }))
+    report = asyncio.run(run_case(case, ScriptedProvider.from_fixture(SCRIPT), {}))
+
+    assert report.run.status == RunStatus.SUCCEEDED
+    assert report.failures == ["0 × desk (expected ≥ 1)"]
+    tools = [(step.name, step.ok) for step in report.run.trace if step.kind == "tool"]
+    assert tools == [("apply_operations", False), ("apply_operations", True)]
+    rejected = next(step for step in report.run.trace if not step.ok)
+    assert rejected.detail.startswith("✗ validation:") and "door_entrance" in rejected.detail
+    assert "FAIL" in format_report(report, verbose=False)
 
 
 def test_local_only_rejects_cloud_before_provider_invocation(tmp_path):
@@ -184,7 +205,7 @@ def test_provider_timeout_is_bounded(tmp_path):
 def test_offline_tool_registry_measures_and_renders_without_file_access(tmp_path):
     drawing, requirements = models()
     tools = ToolRegistry(drawing, requirements)
-    assert len(tools.definitions) <= 7
+    assert len(tools.definitions) <= 9
     measured = tools.dispatch(ToolCall(
         name="measure_geometry", id="measure", arguments={"entity_id": "wall_s"}
     ))
@@ -417,3 +438,89 @@ def test_argument_less_failed_calls_are_resampled_without_polluting_history(tmp_
     assert result.status == RunStatus.SUCCEEDED
     history = [b for m in provider.requests[-1].messages for b in m.content if isinstance(b, ToolCall)]
     assert all(b.arguments for b in history)
+
+
+def test_add_room_splits_host_and_moves_displaced_fixtures():
+    tools = ToolRegistry(*models())
+    added = tools.dispatch(ToolCall(id="room", name="add_room", arguments={
+        "host_room_id": "room_kitchen", "name": "TOILET", "side": "north", "size_mm": 1500}))
+    assert added.payload["ok"] is True and added.payload["data"]["applied"] is True
+    assert set(added.payload["data"]["moved_ids"]) == {"fridge_1", "counter_1"}
+    rooms = {room.id: room for room in tools.drawing.rooms}
+    assert rooms["room_toilet"].min == (200, 7300) and rooms["room_kitchen"].max == (11800, 7150)
+    assert any(door.wall_id == "wall_toilet" for door in tools.drawing.doors)
+
+    too_deep = tools.dispatch(ToolCall(id="deep", name="add_room", arguments={
+        "host_room_id": "room_kitchen", "name": "STORE", "side": "south", "size_mm": 1500}))
+    assert too_deep.is_error and "maximum" in too_deep.payload["issues"][0]["message"]
+
+    twin = tools.dispatch(ToolCall(id="twin", name="add_room", arguments={
+        "host_room_id": "room_kitchen", "name": "toilet", "side": "east", "size_mm": 1500}))
+    assert twin.is_error and "already exists (room_toilet)" in twin.payload["issues"][0]["message"]
+
+
+def test_rule_change_and_the_edits_it_needs_apply_together():
+    drawing, requirements = models()
+    tools = ToolRegistry(drawing, requirements)
+    table = {"action": "create", "entity_type": "block", "entity": {
+        "id": "table_extra", "block_id": "table_4", "position": [10600, 1800], "rotation_deg": 0,
+        "room_id": "room_dining"}}
+    alone = tools.dispatch(ToolCall(id="alone", name="apply_operations", arguments={"operations": [table]}))
+    assert alone.is_error and alone.payload["issues"][0]["code"] == "seat_count"
+    rules = {**requirements.model_dump(mode="json"), "seat_count": requirements.seat_count + 4}
+    raised = tools.dispatch(ToolCall(id="rules", name="update_plan_rules",
+                                     arguments={**rules, "operations": json.dumps([table])}))
+    assert raised.payload["ok"] is True
+    assert tools.requirements.seat_count == requirements.seat_count + 4
+    assert any(block.id == "table_extra" for block in tools.drawing.blocks)
+
+
+def test_hand_built_room_failures_point_to_add_room():
+    tools = ToolRegistry(*models())
+    room = {"action": "create", "entity_type": "room",
+            "entity": {"id": "room_toilet", "name": "TOILET", "min": [200, 5600], "max": [2000, 8800]}}
+    applied = tools.dispatch(ToolCall(id="hand", name="apply_operations", arguments={"operations": [room]}))
+    assert applied.is_error
+    assert applied.payload["issues"][-1]["code"] == "hint"
+    assert "add_room" in applied.payload["issues"][-1]["message"]
+    dry = tools.dispatch(ToolCall(id="dry", name="validate_drawing", arguments={"operations": [room]}))
+    assert dry.payload["issues"][-1]["code"] == "hint"
+
+
+def test_add_room_returns_proposal_and_issues_when_fixtures_cannot_fit():
+    drawing, requirements = models()
+    tools = ToolRegistry(drawing, requirements)
+    result = tools.dispatch(ToolCall(id="room", name="add_room", arguments={
+        "host_room_id": "room_dining", "name": "OFFICE", "side": "south", "size_mm": 4000}))
+    data = result.payload["data"]
+    assert result.payload["ok"] is True and data["applied"] is False
+    assert data["unplaced_ids"] and data["proposed_operations"]
+    assert {i["code"] for i in result.payload["issues"]} & {"block_room", "block_wall", "block_overlap"}
+    assert tools.drawing == drawing
+
+
+def test_request_clarification_returns_question_with_answer_options(tmp_path):
+    drawing, requirements = models()
+    provider = ScriptedProvider([response(call("request_clarification", {
+        "question": "Seat count is fixed at 24. How should I add tables?",
+        "options": ["Raise the seat count to 32", "Swap two 4-seat tables for 6-seat tables"]}))])
+    result = asyncio.run(RunCoordinator(provider).run("add tables", drawing, requirements, tmp_path / "out"))
+    assert result.status == RunStatus.NEEDS_CLARIFICATION
+    assert result.summary.startswith("Seat count is fixed")
+    assert [(i.code, i.message) for i in result.issues] == [
+        ("answer_option", "Raise the seat count to 32"),
+        ("answer_option", "Swap two 4-seat tables for 6-seat tables")]
+    assert not list(tmp_path.iterdir())
+
+
+def test_ai_rule_changes_are_named_in_the_run_summary(tmp_path):
+    drawing, requirements = models()
+    rules = {**requirements.model_dump(mode="json"), "seat_count": None}
+    provider = ScriptedProvider([
+        response(call("update_plan_rules", rules, "rules")),
+        response({"type": "text", "text": "Removed the seat target."}, finish="stop"),
+    ])
+    result = asyncio.run(RunCoordinator(provider).run("drop the seat rule", drawing, requirements,
+                                                       tmp_path / "out"))
+    assert result.status == RunStatus.SUCCEEDED
+    assert result.summary.startswith("Plan rules changed: no seat target.")

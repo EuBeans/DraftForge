@@ -1,6 +1,6 @@
-from shapely.geometry import box
+from shapely.geometry import Polygon, box
 
-from ..domain.entities import Block, CustomFixture, Symbol
+from ..domain.entities import Block, CustomFixture, Room, Symbol
 
 TOL = 0.1  # mm
 
@@ -20,6 +20,10 @@ def custom_fixture_footprint(fixture: CustomFixture):
     return rectangular_footprint(
         fixture.position, fixture.width_mm, fixture.depth_mm, fixture.rotation_deg,
     )
+
+
+def room_footprint(room: Room):
+    return Polygon(room.outline) if room.outline is not None else box(*room.min, *room.max)
 
 
 def overlap(a, b) -> bool:

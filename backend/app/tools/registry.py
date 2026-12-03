@@ -14,7 +14,8 @@ from ..cad.exporter import export
 from ..domain.drawing import Drawing, Requirements, with_footprint
 from ..domain.entities import Model, Room, TYPES
 from ..domain.operations import Batch, Operation, working_copy
-from ..geometry.spatial import TOL, custom_fixture_footprint, footprint
+from ..geometry.layout import RoomRequest, carve_room, free_position
+from ..geometry.spatial import TOL, custom_fixture_footprint, footprint, room_footprint
 from ..geometry.walls import on_wall, wall_pieces
 from ..llm.base import ToolCall, ToolDefinition, ToolResult
 from ..validation.validator import InvalidDrawing, Issue, validate
@@ -22,6 +23,14 @@ from ..validation.validator import InvalidDrawing, Issue, validate
 
 class NoArgs(Model):
     pass
+
+
+class PlanRulesInput(Requirements):
+    operations: list[Operation] | None = Field(
+        default=None, min_length=1, max_length=100,
+        description="Optional edits applied atomically with the new rules, e.g. the tables that "
+                    "a higher seat_count needs; same shape as apply_operations.",
+    )
 
 
 class ValidateInput(Model):
@@ -40,6 +49,11 @@ class MeasureInput(Model):
         if (self.entity_id is None) == (self.points is None):
             raise ValueError("provide either entity_id or two points")
         return self
+
+
+class FreePositionInput(Model):
+    fixture_id: str = Field(description="Block or custom_fixture ID to relocate.")
+    room_id: str | None = Field(default=None, description="Target room; defaults to the fixture's room.")
 
 
 class BlocksInput(Model):
@@ -61,14 +75,21 @@ class ToolRegistry:
         self.requirements = requirements
         self.catalog = load_catalog()
         self.definitions = [
-            self._definition("get_drawing_state", "Return the current canonical drawing and plan rules (requirements).", NoArgs),
+            self._definition(
+                "get_drawing_state",
+                "Return the current canonical drawing, plan rules (requirements) and the approved "
+                "catalog blocks (id, name, size) you can place with block_id.",
+                NoArgs,
+            ),
             self._definition(
                 "apply_operations",
                 "Apply an atomic typed batch; accepted only if the final geometry validates. An update "
                 "replaces the whole entity, so send every field. Supports catalog blocks and named "
                 "custom_fixture entities with explicit width_mm and depth_mm (shape rectangle, or circle "
                 "with width_mm equal to depth_mm as the diameter). Dimensions "
-                "are independent annotations whose measured value comes from their endpoints. On "
+                "are independent annotations whose measured value comes from their endpoints. Copy, "
+                "mirror and linear-array fixtures by creating complete entities in the same batch. Room "
+                "line_style/hatch and wall line_style are editable canonical properties. On "
                 "failure nothing changes and each issue reports measured extents and overshoot.",
                 Batch,
             ),
@@ -95,13 +116,30 @@ class ToolRegistry:
             ),
             self._definition("render_preview", "Render and audit a temporary local DXF/SVG/PDF preview.", NoArgs),
             self._definition(
+                "add_room",
+                "Add a named room by splitting an existing host room: a partition wall with a door "
+                "is placed size_mm in from the chosen side, the host room shrinks, and fixtures that "
+                "no longer fit are moved to the nearest free spot in the host. This is the same "
+                "planner the user's Add room dialog uses. If something still does not fit, nothing "
+                "is applied and the result lists the proposed operations and the blocking issues.",
+                RoomRequest,
+            ),
+            self._definition(
+                "find_free_position",
+                "Find the nearest position (and quarter turn) inside a room where a fixture clears "
+                "walls and other fixtures. Use it to move fixtures out of the way.",
+                FreePositionInput,
+            ),
+            self._definition(
                 "update_plan_rules",
-                "Replace the plan rules (requirements) only when the user explicitly asks to change "
-                "the footprint, seat count, required rooms/blocks/doors or the optional checks. Send "
-                "the complete requirements object from get_drawing_state with your changes. width_mm "
-                "and height_mm also resize the drawing boundary (origin stays at 0,0). Accepted only "
-                "if the current drawing validates under the new rules.",
-                Requirements,
+                "Replace the plan rules (requirements): footprint, seat count, required rooms/blocks/"
+                "doors and the optional checks. The user can edit the same rules in the Plan rules "
+                "dialog. Send the complete requirements object from get_drawing_state with your "
+                "changes. width_mm and height_mm also resize the drawing boundary (origin stays at "
+                "0,0). When the drawing must change to meet the new rules (e.g. more seats), pass "
+                "those edits as operations so both apply together. Accepted only if the result "
+                "validates under the new rules.",
+                PlanRulesInput,
             ),
         ]
         self._dispatch = {
@@ -112,6 +150,8 @@ class ToolRegistry:
             "validate_drawing": self._validate_drawing,
             "render_preview": self._render_preview,
             "update_plan_rules": self._update_plan_rules,
+            "add_room": self._add_room,
+            "find_free_position": self._find_free_position,
         }
 
     @staticmethod
@@ -153,18 +193,25 @@ class ToolRegistry:
     def _get_drawing_state(self, args):
         NoArgs.model_validate_json(json.dumps(args))
         return {"drawing": self.drawing.model_dump(mode="json", exclude_none=True),
-                "requirements": self.requirements.model_dump(mode="json")}
+                "requirements": self.requirements.model_dump(mode="json"),
+                "catalog_blocks": [
+                    {"id": item.id, "description": item.description, "width_mm": item.width_mm,
+                     "height_mm": item.height_mm}
+                    for item in self.catalog.values()
+                ]}
 
     def _apply_operations(self, args):
         operations = args.get("operations") if isinstance(args, dict) else None
         if operations is None:
             raise ValueError("apply_operations was called without an 'operations' argument. " + OPERATIONS_HINT)
         if isinstance(operations, str):
-            raise ValueError("'operations' arrived as text that is not valid JSON; check that every "
-                             "{ and [ is closed. " + OPERATIONS_HINT)
+            args = {**args, "operations": _json_list(operations)}
         batch = Batch.model_validate_json(json.dumps(args))
         candidate = working_copy(self.drawing, batch)
-        validate(candidate, self.requirements, self.catalog)
+        try:
+            validate(candidate, self.requirements, self.catalog)
+        except InvalidDrawing as exc:
+            raise InvalidDrawing([*exc.issues, *_room_hint(batch.operations, exc.issues, self.drawing)]) from exc
         self.drawing = candidate
         return {"applied": len(batch.operations),
                 "entity_ids": [op.entity.id if hasattr(op, "entity") else op.id
@@ -210,7 +257,7 @@ class ToolRegistry:
         raise ValueError(f"Unknown measurable entity: {measure.entity_id}")
 
     def _room_summary(self, room: Room):
-        shape = box(*room.min, *room.max)
+        shape = room_footprint(room)
         x0, y0, x1, y1 = shape.bounds
         walls = []
         for wall in self.drawing.walls:
@@ -270,12 +317,16 @@ class ToolRegistry:
         return {
             "kind": "area", "value_mm2": shape.area,
             "room": {"id": room.id, "name": room.name, "bounds_mm": [x0, y0, x1, y1],
-                     "width_mm": x1 - x0, "depth_mm": y1 - y0},
+                     "width_mm": x1 - x0, "depth_mm": y1 - y0,
+                     **({"outline_mm": [list(point) for point in room.outline]}
+                        if room.outline is not None else {})},
             "walls": walls, "openings": openings, "fixtures": fixtures, "seat_count": seats,
             "fixture_area_mm2": occupied, "free_area_mm2": shape.area - occupied,
         }
 
     def _validate_drawing(self, args):
+        if isinstance(args, dict) and isinstance(args.get("operations"), str):
+            args = {**args, "operations": _json_list(args["operations"])}
         options = ValidateInput.model_validate_json(json.dumps(args))
         if options.operations is None:
             validate(self.drawing, self.requirements, self.catalog)
@@ -284,7 +335,8 @@ class ToolRegistry:
         try:
             validate(candidate, self.requirements, self.catalog)
         except InvalidDrawing as exc:
-            return {"valid": False, "dry_run": True}, exc.issues
+            return {"valid": False, "dry_run": True}, [
+                *exc.issues, *_room_hint(options.operations, exc.issues, self.drawing)]
         return {"valid": True, "dry_run": True}
 
     def _render_preview(self, args):
@@ -296,8 +348,70 @@ class ToolRegistry:
         ]}
 
     def _update_plan_rules(self, args):
-        requirements = Requirements.model_validate_json(json.dumps(args))
-        candidate = with_footprint(self.drawing, requirements)
+        if isinstance(args, dict) and isinstance(args.get("operations"), str):
+            args = {**args, "operations": _json_list(args["operations"])}
+        update = PlanRulesInput.model_validate_json(json.dumps(args))
+        requirements = Requirements.model_validate_json(update.model_dump_json(exclude={"operations"}))
+        drawing = (working_copy(self.drawing, Batch(operations=update.operations))
+                   if update.operations else self.drawing)
+        candidate = with_footprint(drawing, requirements)
         validate(candidate, requirements, self.catalog)
         self.drawing, self.requirements = candidate, requirements
         return {"requirements": requirements.model_dump(mode="json")}
+
+    def _add_room(self, args):
+        request = RoomRequest.model_validate_json(json.dumps(args))
+        plan = carve_room(self.drawing, self.catalog, request)
+        candidate = working_copy(self.drawing, Batch(operations=plan.operations))
+        try:
+            validate(candidate, self.requirements, self.catalog)
+        except InvalidDrawing as exc:
+            return {"applied": False, "room_id": plan.room_id, "moved_ids": plan.moved_ids,
+                    "unplaced_ids": plan.unplaced_ids,
+                    "proposed_operations": [op.model_dump(mode="json", exclude_none=True)
+                                            for op in plan.operations]}, exc.issues
+        self.drawing = candidate
+        return {"applied": True, "room_id": plan.room_id, "moved_ids": plan.moved_ids}
+
+    def _find_free_position(self, args):
+        query = FreePositionInput.model_validate_json(json.dumps(args))
+        fixture = next((f for f in (*self.drawing.blocks, *self.drawing.custom_fixtures)
+                        if f.id == query.fixture_id), None)
+        if fixture is None:
+            raise ValueError(f"Unknown fixture: {query.fixture_id}")
+        room_id = query.room_id or fixture.room_id
+        room = next((r for r in self.drawing.rooms if r.id == room_id), None)
+        if room is None:
+            raise ValueError("Give room_id; the fixture has no room")
+        spot = free_position(self.drawing, self.catalog, fixture, room)
+        if spot is None:
+            return {"found": False, "room_id": room.id}
+        return {"found": True, "room_id": room.id, "position": list(spot[0]), "rotation_deg": spot[1]}
+
+
+def _room_hint(operations, issues, drawing) -> list[Issue]:
+    """Steer a model that hand-builds a room inside an existing one to the deterministic planner."""
+    rooms = [op.entity.id for op in operations
+             if op.action == "create" and op.entity_type == "room"]
+    if not rooms or not drawing.rooms or not any(set(rooms) & set(i.entity_ids) for i in issues):
+        return []
+    return [Issue(code="hint", entity_ids=rooms, severity="info", message=(
+        "To add a room inside an existing one, call add_room(host_room_id, name, side, size_mm) "
+        "instead: it shrinks the host, adds the partition wall and door, and moves fixtures "
+        "that no longer fit."))]
+
+
+def _json_list(text: str) -> list:
+    """Some local models send the operations array JSON-encoded as a string; accept it if it parses."""
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        start = max(exc.pos - 60, 0)
+        raise ValueError(
+            f"'operations' is not valid JSON: {exc.msg} at character {exc.pos}, just after "
+            f"{text[start:exc.pos]!r}. Every operation must be closed as "
+            '{"action": ..., "entity_type": ..., "entity": {...}} before the next one starts. '
+            + OPERATIONS_HINT) from None
+    if not isinstance(value, list):
+        raise ValueError("'operations' must be a JSON array. " + OPERATIONS_HINT)
+    return value

@@ -12,23 +12,52 @@ from .blocks import define_symbol, rectangle
 from .dimensions import add_dimensions
 
 NOTE = "PRELIMINARY — NOT FOR CONSTRUCTION"
-LAYERS = {"A-WALL": 50, "A-DOOR": 25, "A-GLAZ": 18, "A-FURN": 18,
+LAYERS = {"A-WALL": 50, "A-ROOM": 13, "A-DOOR": 25, "A-GLAZ": 18, "A-FURN": 18,
           "A-EQPM": 25, "A-ANNO": 18, "A-DIMS": 13, "A-NOTE": 25}
 
 
 def build(d: Drawing, catalog: dict[str, Symbol]):
     doc = ezdxf.new("R2013", units=ezdxf.units.MM)
+    doc.linetypes.new("DASHED", dxfattribs={"description": "Dashed", "pattern": [100.0, -50.0]})
     for name, weight in LAYERS.items():
-        doc.layers.new(name, dxfattribs={"lineweight": weight, "color": 7})
+        attrs = {"lineweight": weight, "color": 7}
+        if name == "A-ROOM":
+            attrs["linetype"] = "DASHED"
+        doc.layers.new(name, dxfattribs=attrs)
     doc.styles.get("Standard").dxf.font = "DejaVuSans.ttf"
     space = doc.modelspace()
-    solids = union_all([p for wall in d.walls for p in wall_pieces(wall, d, cut=True)])
-    for polygon in getattr(solids, "geoms", (solids,)):
-        if polygon.is_empty:
-            continue
-        for ring in [polygon.exterior, *polygon.interiors]:
-            space.add_lwpolyline(list(ring.coords)[:-1], close=True, dxfattribs={"layer": "A-WALL"})
+    wall_solids = {
+        style: union_all([
+            piece for wall in d.walls if wall.line_style == style
+            for piece in wall_pieces(wall, d, cut=True)
+        ])
+        for style in ("continuous", "dashed")
+    }
+    for style, solids in wall_solids.items():
+        for polygon in getattr(solids, "geoms", (solids,)):
+            if polygon.is_empty:
+                continue
+            for ring in [polygon.exterior, *polygon.interiors]:
+                space.add_lwpolyline(
+                    list(ring.coords)[:-1], close=True,
+                    dxfattribs={"layer": "A-WALL", "linetype": style.upper()},
+                )
     walls = {w.id: w for w in d.walls}
+    for room in d.rooms:
+        points = room.outline or [
+            room.min, (room.max[0], room.min[1]), room.max, (room.min[0], room.max[1]),
+        ]
+        if room.hatch != "none":
+            hatch = space.add_hatch(color=8, dxfattribs={"layer": "A-ROOM"})
+            if room.hatch == "solid":
+                hatch.set_solid_fill(color=8, style=1)
+            else:
+                hatch.set_pattern_fill("ANSI31", color=8, scale=100)
+            hatch.paths.add_polyline_path(points, is_closed=True)
+        space.add_lwpolyline(
+            points, close=True,
+            dxfattribs={"layer": "A-ROOM", "linetype": room.line_style.upper()},
+        )
     for o in d.windows:
         w = walls[o.wall_id]
         for transverse in (-w.thickness_mm / 4, w.thickness_mm / 4):

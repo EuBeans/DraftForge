@@ -1,5 +1,9 @@
-export AI_PROVIDER=openai
-export AI_MODEL=gpt-4.1
+# Every provider listed here can be picked from the chat box. Cloud models still need
+# per-project consent ("Allow cloud for this project") before any data is sent.
+export AI_PROVIDERS=vllm,openai
+export VLLM_MODEL=qwen3.8-27b
+export VLLM_BASE_URL=http://127.0.0.1:6006
+export OPENAI_MODEL=gpt-4.1
 
 # Add your key only to the ignored .envrc file, then run `direnv allow`.
 # export OPENAI_API_KEY='your-api-key'

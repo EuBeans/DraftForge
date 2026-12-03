@@ -65,7 +65,7 @@ const GROUPS: { label: string; tools: ToolSpec[] }[] = [
     label: 'Build',
     tools: [
       { id: 'wall', label: 'Wall', description: 'Draw a wall between two points', shortcut: 'W', icon: <WallIcon /> },
-      { id: 'room', label: 'Room', description: 'Click inside walls to name a space', shortcut: 'R', icon: <RoomIcon /> },
+      { id: 'room', label: 'Room', description: 'Click inside walls to name a space, or inside a room to split a new one off it', shortcut: 'R', icon: <RoomIcon /> },
       { id: 'door', label: 'Door', description: 'Click on a wall to add a door', shortcut: 'D', icon: <DoorIcon /> },
       { id: 'window', label: 'Window', description: 'Click on a wall to add a window', shortcut: 'N', icon: <WindowIcon /> },
     ],

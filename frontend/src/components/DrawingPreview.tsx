@@ -19,11 +19,14 @@ import {
   openingOutline,
   roomFromClick,
   snapPoint,
+  splitArea,
+  splitFromClick,
   snapToWallAxis,
   straighten,
   type CustomFixtureDraft,
   type DrawnFixtureShape,
   type ResizeResult,
+  type RoomSplit,
 } from '../canvasGeometry'
 import { referenceLabel, toReference } from '../references'
 import { ResizeHandles } from './ResizeHandles'
@@ -62,6 +65,7 @@ interface DrawingPreviewProps {
   onDrawFixture: (shape: DrawnFixtureShape) => void
   onCreateWall: (start: Point, end: Point) => void
   onPickRoom: (area: { min: Point; max: Point }) => void
+  onSplitRoom: (split: RoomSplit) => void
   onCreateOpening: (kind: 'door' | 'window', opening: HostedOpening) => void
   onPickNote: (position: Point) => void
   onDeleteEntity: (entity: SelectableEntity) => void
@@ -289,6 +293,7 @@ function ClickTool({
   drawing,
   svgRef,
   onRoom,
+  onSplitRoom,
   onOpening,
   onNote,
   onReadout,
@@ -299,6 +304,7 @@ function ClickTool({
   drawing: Drawing
   svgRef: RefObject<SVGSVGElement | null>
   onRoom: (area: { min: Point; max: Point }) => void
+  onSplitRoom: (split: RoomSplit) => void
   onOpening: (kind: 'door' | 'window', opening: HostedOpening) => void
   onNote: (position: Point) => void
   onReadout: (text: string | null) => void
@@ -313,7 +319,11 @@ function ClickTool({
     const bounds = svg.getBoundingClientRect()
     const point = clientToModel([clientX, clientY], bounds, selection)
     if (!point) throw new Error('Click on the drawing.')
-    if (kind === 'room') return { kind, point, area: roomFromClick(drawing, point) } as const
+    if (kind === 'room') {
+      const split = splitFromClick(drawing, point)
+      if (split) return { kind: 'split', point, split } as const
+      return { kind, point, area: roomFromClick(drawing, point) } as const
+    }
     if (kind === 'note') return { kind, point } as const
     const tolerance = SNAP_PX * millimetresPerPixel(bounds, selection)
     return { kind, point, opening: openingAt(drawing, point, OPENING_WIDTH[kind], tolerance) } as const
@@ -334,7 +344,11 @@ function ClickTool({
         onPointerMove={(event) => {
           try {
             const hit = resolve(event.clientX, event.clientY)
-            if (hit.kind === 'room') {
+            if (hit.kind === 'split') {
+              const { min, max } = splitArea(hit.split)
+              setPreview([min, [max[0], min[1]], max, [min[0], max[1]]].map((p) => modelToSvg(p as Point, selection)))
+              onReadout(`New room · ${formatMillimetres(hit.split.size_mm)} off the ${hit.split.side} of ${hit.split.host.name}`)
+            } else if (hit.kind === 'room') {
               const { min, max } = hit.area
               setPreview([min, [max[0], min[1]], max, [min[0], max[1]]].map((p) => modelToSvg(p as Point, selection)))
               onReadout(`${formatMillimetres(max[0] - min[0]).replace(' mm', '')} × ${formatMillimetres(max[1] - min[1])}`)
@@ -360,7 +374,8 @@ function ClickTool({
             const hit = resolve(event.clientX, event.clientY)
             setPreview(null)
             onReadout(null)
-            if (hit.kind === 'room') onRoom(hit.area)
+            if (hit.kind === 'split') onSplitRoom(hit.split)
+            else if (hit.kind === 'room') onRoom(hit.area)
             else if (hit.kind === 'note') onNote(hit.point)
             else onOpening(hit.kind, hit.opening)
           } catch (error) {
@@ -376,7 +391,7 @@ function ClickTool({
 }
 
 const CLICK_HINTS: Record<ClickKind, string> = {
-  room: 'Click inside a space enclosed by walls to make it a room',
+  room: 'Click a space enclosed by walls to make it a room, or inside a room to split one off',
   door: 'Click on a wall to add a 900 mm door',
   window: 'Click on a wall to add a 1200 mm window',
   note: 'Click where the note should go',
@@ -420,6 +435,7 @@ export function DrawingPreview({
   onDrawFixture,
   onCreateWall,
   onPickRoom,
+  onSplitRoom,
   onCreateOpening,
   onPickNote,
   onDeleteEntity,
@@ -822,6 +838,7 @@ export function DrawingPreview({
                       drawing={revisionState.drawing}
                       svgRef={svgRef}
                       onRoom={onPickRoom}
+                      onSplitRoom={onSplitRoom}
                       onOpening={onCreateOpening}
                       onNote={onPickNote}
                       onReadout={setSketchReadoutText}

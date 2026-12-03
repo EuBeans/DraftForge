@@ -54,7 +54,7 @@ function makeProject(
   }
 }
 
-function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = false, failCatalogOnce = false, failEditOnce = false, staleEditOnce = false, holdEdit = false, noTransform = false, initialHistory = false, failNavigateOnce = false, failHistoryOnce = false }: {
+function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = false, failCatalogOnce = false, failEditOnce = false, staleEditOnce = false, holdEdit = false, noTransform = false, initialHistory = false, failNavigateOnce = false, failHistoryOnce = false, clarifyRun = false }: {
   draftFlow?: boolean
   failDraft?: boolean
   initiallyCreated?: boolean
@@ -66,6 +66,7 @@ function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = fal
   initialHistory?: boolean
   failNavigateOnce?: boolean
   failHistoryOnce?: boolean
+  clarifyRun?: boolean
 } = {}) {
   let created = initiallyCreated
   let generationStarted = false
@@ -83,6 +84,9 @@ function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = fal
   let navigationRequests = 0
   let historyRequests = 0
   let releaseHeldEdit: (() => void) | undefined
+  const generateBodies: Array<Record<string, unknown>> = []
+  let roomPlanBody: Record<string, unknown> | null = null
+  const policyBodies: string[] = []
 
   const firstEntry = {
     id: firstRevisionId,
@@ -276,8 +280,31 @@ function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = fal
       return jsonResponse(makeProject(firstRevisionId, null, inferencePolicy))
     }
     if (url.pathname === `/api/projects/${projectId}/generate` && method === 'POST') {
+      generateBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
       generationStarted = true
+      generationComplete = false
       return jsonResponse(initialRun, 202)
+    }
+    if (url.pathname === `/api/projects/${projectId}/room-plan` && method === 'POST') {
+      roomPlanBody = JSON.parse(String(init?.body)) as Record<string, unknown>
+      const room = roomPlanBody.room as { name: string; size_mm: number }
+      const operations = [{ action: 'create', entity_type: 'room', entity: { id: 'room_toilet', name: room.name, min: [200, 4900], max: [11800, 5400] } }]
+      return jsonResponse(room.size_mm > 2000
+        ? { room_id: 'room_toilet', operations, moved_ids: [], unplaced_ids: ['fixture_table'], valid: false,
+            issues: [{ code: 'block_room', entity_ids: ['fixture_table'], message: 'fixture_table no longer fits in DINING', severity: 'error' }] }
+        : { room_id: 'room_toilet', operations, moved_ids: ['fixture_table'], unplaced_ids: [], valid: true, issues: [] })
+    }
+    if (url.pathname === `/api/runs/${runId}` && clarifyRun && generateBodies.length === 1) {
+      generationComplete = true
+      return jsonResponse({
+        ...initialRun,
+        status: 'needs_clarification',
+        summary: 'Seat count is fixed at 24. How should I add tables?',
+        issues: [
+          { code: 'answer_option', entity_ids: [], message: 'Raise the seat count to 32', severity: 'option' },
+          { code: 'answer_option', entity_ids: [], message: 'Swap tables for larger ones', severity: 'option' },
+        ],
+      })
     }
     if (url.pathname === `/api/runs/${runId}`) {
       generationComplete = true
@@ -337,6 +364,12 @@ function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = fal
       events.push('Manual edit')
       return jsonResponse(makeProject(activeRevisionId, null, inferencePolicy, events))
     }
+    if (url.pathname === `/api/projects/${projectId}/inference-policy` && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as { inference_policy: string }
+      policyBodies.push(body.inference_policy)
+      inferencePolicy = body.inference_policy
+      return jsonResponse(makeProject(activeRevisionId, null, inferencePolicy, events))
+    }
     if (url.pathname === `/api/projects/${projectId}/history`) {
       historyRequests += 1
       if (failHistoryOnce && historyRequests === 1) {
@@ -362,6 +395,9 @@ function setupApi({ draftFlow = false, failDraft = false, initiallyCreated = fal
     getNavigationRequests: () => navigationRequests,
     getEditBody: () => editBody,
     getEditRequests: () => editRequests,
+    getGenerateBodies: () => generateBodies,
+    getRoomPlanBody: () => roomPlanBody,
+    getPolicyBodies: () => policyBodies,
     releaseEdit: () => {
       if (!releaseHeldEdit) throw new Error('No edit is waiting.')
       releaseHeldEdit()
@@ -401,6 +437,41 @@ describe('DraftForge workspace', () => {
           action: 'create',
           entity_type: 'custom_fixture',
           entity: { name: 'Service counter', width_mm: 1200, depth_mm: 700, position: [8000, 6000] },
+        }],
+      },
+    })
+  })
+
+  it('creates an orthogonal L-shaped room from typed outline vertices', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    await screen.findByRole('textbox', { name: 'Describe a drawing change' })
+    const addItem = await screen.findByRole('button', { name: 'Exact' })
+    await waitFor(() => expect(addItem).toBeEnabled())
+    await user.click(addItem)
+    await user.click(screen.getByRole('combobox', { name: 'Drawing item type' }))
+    await user.click(await screen.findByRole('option', { name: 'Room' }))
+    await user.type(screen.getByRole('textbox', { name: 'Room name' }), 'L-shaped kitchen')
+    await user.type(
+      screen.getByRole('textbox', { name: 'Orthogonal outline vertices (optional)' }),
+      '200,200; 5000,200; 5000,2000; 2000,2000; 2000,5000; 200,5000',
+    )
+    await user.click(screen.getByRole('button', { name: 'Add item' }))
+
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect(api.getEditBody()).toMatchObject({
+      batch: {
+        operations: [{
+          action: 'create',
+          entity_type: 'room',
+          entity: {
+            name: 'L-shaped kitchen',
+            min: [200, 200],
+            max: [5000, 5000],
+            outline: [[200, 200], [5000, 200], [5000, 2000], [2000, 2000], [2000, 5000], [200, 5000]],
+          },
         }],
       },
     })
@@ -545,6 +616,96 @@ describe('DraftForge workspace', () => {
       { action: 'create', entity_type: 'room', entity: { name: 'Bar', min: [0, 200], max: [12000, 9000] } },
       { action: 'create', entity_type: 'annotation', entity: { text: 'Bar', position: [6000, 4600] } },
     ])
+  })
+
+  it('splits a new room off a clicked room with the shared planner, or hands a blocked one to the AI', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const room = await screen.findByRole('button', { name: 'Room' })
+    await waitFor(() => expect(room).toBeEnabled())
+    await user.keyboard('r')
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const surface = svg.querySelector('.sketch-tool__surface')!
+    // Model (6000, 4900): 500 mm below the dining room's north edge.
+    fireEvent.pointerMove(surface, { clientX: 400, clientY: 405 })
+    expect(screen.getByText('New room · 500 mm off the north of DINING')).toBeInTheDocument()
+    fireEvent.click(surface, { clientX: 400, clientY: 405 })
+
+    const form = await screen.findByRole('form', { name: 'Split a new room' })
+    await user.click(within(form).getByRole('button', { name: 'toilet' }))
+    await within(form).findByText('Fits. Moves 1 fixture (fixture_table) to make room.')
+    expect(api.getRoomPlanBody()).toMatchObject({
+      base_revision_id: firstRevisionId,
+      room: { host_room_id: 'room_dining', name: 'TOILET', side: 'north', size_mm: 500 },
+    })
+    const depth = within(form).getByRole('spinbutton', { name: 'Room depth in millimetres' })
+    await user.clear(depth)
+    await user.type(depth, '3000')
+    await user.click(await within(form).findByRole('button', { name: /Ask AI to make it fit/ }))
+    await waitFor(() => expect(api.getGenerateBodies()).toHaveLength(1))
+    expect(String(api.getGenerateBodies()[0].prompt)).toContain('fixture_table no longer fits in DINING')
+    expect(screen.queryByRole('form', { name: 'Split a new room' })).toBeNull()
+    expect(api.getEditRequests()).toBe(0)
+  })
+
+  it('commits a planned room split through the validated edit endpoint', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true })
+    render(<App />)
+
+    const room = await screen.findByRole('button', { name: 'Room' })
+    await waitFor(() => expect(room).toBeEnabled())
+    await user.keyboard('r')
+    const svg = screen.getByRole('group', { name: 'Selectable drawing entities' })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 1000, bottom: 700, width: 1000, height: 700, x: 0, y: 0, toJSON: () => ({}),
+    })
+    fireEvent.click(svg.querySelector('.sketch-tool__surface')!, { clientX: 400, clientY: 405 })
+    const form = await screen.findByRole('form', { name: 'Split a new room' })
+    await user.type(within(form).getByRole('textbox', { name: 'Room name' }), 'STORE')
+    await within(form).findByText(/^Fits\./)
+    await user.click(within(form).getByRole('button', { name: 'Add room' }))
+    await waitFor(() => expect(api.getEditRequests()).toBe(1))
+    expect(api.getEditBody()).toMatchObject({
+      batch: { operations: [{ action: 'create', entity_type: 'room', entity: { id: 'room_toilet', name: 'STORE' } }] },
+    })
+  })
+
+  it('answers an AI question with one click and keeps its context', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true, clarifyRun: true })
+    render(<App />)
+
+    const composer = await screen.findByRole('textbox', { name: 'Describe a drawing change' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Room' })).toBeEnabled())
+    await user.type(composer, 'Add more tables{Enter}')
+    const answers = await screen.findByRole('group', { name: 'Answer the question' })
+    expect(screen.getByText('Seat count is fixed at 24. How should I add tables?')).toBeInTheDocument()
+    expect(screen.queryByText(/warning/)).toBeNull()
+    await user.click(within(answers).getByRole('button', { name: 'Raise the seat count to 32' }))
+    await waitFor(() => expect(api.getGenerateBodies()).toHaveLength(2))
+    expect(api.getGenerateBodies()[1].prompt).toBe(
+      'You asked: Seat count is fixed at 24. How should I add tables?\nMy answer: Raise the seat count to 32')
+  })
+
+  it('answers an AI question in its own words from the question card', async () => {
+    const user = userEvent.setup()
+    const api = setupApi({ initiallyCreated: true, clarifyRun: true })
+    render(<App />)
+
+    const composer = await screen.findByRole('textbox', { name: 'Describe a drawing change' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Room' })).toBeEnabled())
+    await user.type(composer, 'Add more tables{Enter}')
+    const answer = await screen.findByRole('textbox', { name: 'Your own answer' })
+    await user.type(answer, 'Use two-tops along the window{Enter}')
+    await waitFor(() => expect(api.getGenerateBodies()).toHaveLength(2))
+    expect(api.getGenerateBodies()[1].prompt).toBe(
+      'You asked: Seat count is fixed at 24. How should I add tables?\nMy answer: Use two-tops along the window')
   })
 
   it('adds a default door where a wall is clicked', async () => {
@@ -971,7 +1132,7 @@ describe('DraftForge workspace', () => {
     expect(providerSelect).toHaveTextContent('ollama · local-test-model')
     await user.click(providerSelect)
     expect(await screen.findByRole('option', { name: /ollama/ })).toBeInTheDocument()
-    expect(screen.queryByRole('option', { name: /anthropic/ })).toBeNull()
+    expect(screen.getByRole('option', { name: /anthropic · cloud-test-model · cloud/ })).toBeInTheDocument()
     await user.keyboard('{Escape}')
 
     const history = screen.getByRole('list', { name: 'Conversation history' })
@@ -1121,6 +1282,45 @@ describe('DraftForge workspace', () => {
     expect(await screen.findByRole('option', { name: /anthropic/ })).toBeInTheDocument()
     await user.keyboard('{Escape}')
     expect(screen.getByText(/Cloud inference is authorized/)).toBeInTheDocument()
+  })
+
+  it('switches a local-only project to a cloud model only after explicit consent, and back', async () => {
+    const user = userEvent.setup()
+    const api = setupApi()
+    render(<App />)
+
+    await screen.findByRole('heading', { name: 'New building plan' })
+    await user.click(screen.getByRole('button', { name: 'Import JSON' }))
+    await user.type(screen.getByLabelText('Plan name'), 'Local plan')
+    await user.upload(
+      screen.getByLabelText('Drawing JSON'),
+      new File(['{"schema_version":"1.0"}'], 'drawing.json', { type: 'application/json' }),
+    )
+    await user.upload(
+      screen.getByLabelText('Requirements JSON'),
+      new File(['{"width_mm":12000}'], 'requirements.json', { type: 'application/json' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Create workspace' }))
+    const providerSelect = await screen.findByRole('combobox', { name: 'Configured provider' })
+    const input = screen.getByRole('textbox', { name: 'Describe a drawing change' })
+    expect(input).toBeEnabled()
+
+    await user.click(providerSelect)
+    await user.click(await screen.findByRole('option', { name: /anthropic/ }))
+    expect(screen.getByText(/This project is local-only/)).toBeInTheDocument()
+    expect(input).toBeDisabled()
+    expect(api.getPolicyBodies()).toEqual([])
+
+    await user.click(screen.getByRole('button', { name: 'Allow cloud for this project' }))
+    expect(await screen.findByText(/Cloud inference is authorized/)).toBeInTheDocument()
+    expect(api.getPolicyBodies()).toEqual(['CLOUD_ALLOWED'])
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(providerSelect).toHaveTextContent('anthropic · cloud-test-model')
+
+    await user.click(screen.getByRole('button', { name: 'Make local-only' }))
+    await waitFor(() => expect(providerSelect).toHaveTextContent('ollama · local-test-model'))
+    expect(api.getPolicyBodies()).toEqual(['CLOUD_ALLOWED', 'LOCAL_ONLY'])
+    expect(screen.queryByText(/Cloud inference is authorized/)).toBeNull()
   })
 
   it('switches between light, dark and system themes and remembers the choice', async () => {

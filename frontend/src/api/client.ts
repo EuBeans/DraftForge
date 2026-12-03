@@ -13,6 +13,8 @@ import type {
   ProviderProfile,
   Requirements,
   RevisionState,
+  RoomPlan,
+  RoomRequest,
   SelectionMap,
 } from './types'
 
@@ -132,6 +134,16 @@ export function listProviders(): Promise<{ providers: ProviderProfile[] }> {
   return request('/providers')
 }
 
+export function setInferencePolicy(
+  projectId: string,
+  inferencePolicy: 'LOCAL_ONLY' | 'CLOUD_ALLOWED',
+): Promise<ProjectDetail> {
+  return request(`/projects/${encodeURIComponent(projectId)}/inference-policy`, {
+    method: 'POST',
+    body: JSON.stringify({ inference_policy: inferencePolicy }),
+  })
+}
+
 export function generate(
   projectId: string,
   body: GenerateRequest,
@@ -187,6 +199,14 @@ export function applyManualEdit(
       ...(operations.length ? { batch: { operations } } : {}),
       ...(requirements ? { requirements } : {}),
     }),
+  })
+}
+
+/** Dry-run the shared room planner (the AI's add_room tool uses the same one); commit with applyManualEdit. */
+export function planRoom(projectId: string, baseRevisionId: string, room: RoomRequest): Promise<RoomPlan> {
+  return request(`/projects/${encodeURIComponent(projectId)}/room-plan`, {
+    method: 'POST',
+    body: JSON.stringify({ base_revision_id: baseRevisionId, room }),
   })
 }
 

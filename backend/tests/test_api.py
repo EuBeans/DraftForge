@@ -66,6 +66,8 @@ def test_project_generation_revisions_restore_preview_and_export(tmp_path):
                 break
             time.sleep(0.01)
         assert run["status"] == "succeeded"
+        assert [(step["name"], step["ok"]) for step in run["trace"] if step["kind"] == "tool"] == [
+            ("apply_operations", False), ("apply_operations", True)]
         new_revision = run["resulting_revision_id"]
         assert new_revision != original_revision
         assert client.get(f"/api/revisions/{new_revision}/preview").status_code == 200
@@ -254,6 +256,29 @@ def test_provider_listing_checks_local_health_without_inference(tmp_path, monkey
         assert provider["capabilities"]["tool_calling"] is True
 
 
+def test_local_and_cloud_providers_are_listed_and_cloud_is_a_project_toggle(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_PROVIDERS", "ollama,openai")
+    monkeypatch.setenv("OLLAMA_MODEL", "test-local")
+    monkeypatch.setenv("OPENAI_MODEL", "test-cloud")
+    monkeypatch.setenv("OPENAI_API_KEY", "do-not-return-this")
+    app = create_app(tmp_path, lambda *_: ScriptedProvider.from_fixture(SCRIPT))
+    with local_client(app) as client:
+        listing = client.get("/api/providers").json()["providers"]
+        assert [(p["provider_id"], p["model_id"], p["deployment_class"]) for p in listing] == [
+            ("ollama", "test-local", "local"), ("openai", "test-cloud", "cloud")]
+        assert listing[0]["health"]["available"] is True and listing[1]["health"]["available"] is None
+
+        project = client.post("/api/projects", json=project_payload()).json()
+        url = f"/api/projects/{project['id']}/inference-policy"
+        allowed = client.post(url, json={"inference_policy": "CLOUD_ALLOWED"})
+        assert allowed.status_code == 200 and allowed.json()["inference_policy"] == "CLOUD_ALLOWED"
+        assert "Cloud models allowed" in allowed.json()["messages"][-1]["content"]
+        local = client.post(url, json={"inference_policy": "LOCAL_ONLY"}).json()
+        assert local["inference_policy"] == "LOCAL_ONLY"
+        assert local["messages"][-1]["content"].startswith("Switched to local only")
+        assert client.post(url, json={"inference_policy": "ANYWHERE"}).status_code == 422
+
+
 def test_loopback_host_and_origin_are_required(tmp_path):
     app = create_app(tmp_path)
     with local_client(app) as client:
@@ -359,6 +384,10 @@ def test_catalog_placement_uses_existing_validation_and_revision_pipeline(tmp_pa
         assert catalog_response.status_code == 200
         blocks = {block["id"]: block for block in catalog_response.json()["blocks"]}
         assert blocks["sink"]["width_mm"] == 600
+        assert (blocks["stair_straight"]["width_mm"], blocks["stair_straight"]["height_mm"]) == (1000, 4400)
+        assert "not a code-checked stair" in blocks["stair_straight"]["description"]
+        assert blocks["column_square"]["width_mm"] == 300
+        assert blocks["column_round"]["width_mm"] == 300
 
         project = client.post("/api/projects", json=project_payload()).json()
         base_id = project["active_revision_id"]
@@ -872,3 +901,26 @@ def test_plan_rules_are_edited_as_undoable_revisions(tmp_path):
 
         neither = client.post(url, json={"base_revision_id": base_id})
         assert neither.status_code == 422
+
+
+def test_room_plan_previews_shared_planner_and_commits_through_edits(tmp_path):
+    app = create_app(tmp_path, lambda *_: ScriptedProvider.from_fixture(SCRIPT))
+    with local_client(app) as client:
+        project = client.post("/api/projects", json=project_payload()).json()
+        base_id = project["active_revision_id"]
+        room = {"host_room_id": "room_kitchen", "name": "TOILET", "side": "east", "size_mm": 2000}
+        plan = client.post(f"/api/projects/{project['id']}/room-plan",
+                           json={"base_revision_id": base_id, "room": room})
+        assert plan.status_code == 200, plan.json()
+        assert plan.json()["valid"] is True and plan.json()["room_id"] == "room_toilet"
+        assert client.get(f"/api/projects/{project['id']}").json()["active_revision_id"] == base_id
+
+        committed = client.post(f"/api/projects/{project['id']}/edits", json={
+            "base_revision_id": base_id, "batch": {"operations": plan.json()["operations"]}})
+        assert committed.status_code == 200, committed.json()
+        state = client.get(f"/api/revisions/{committed.json()['active_revision_id']}/state").json()
+        assert "TOILET" in {r["name"] for r in state["drawing"]["rooms"]}
+
+        too_big = client.post(f"/api/projects/{project['id']}/room-plan", json={
+            "base_revision_id": base_id, "room": {**room, "size_mm": 20000}})
+        assert too_big.status_code == 422 and too_big.json()["code"] == "invalid_room"

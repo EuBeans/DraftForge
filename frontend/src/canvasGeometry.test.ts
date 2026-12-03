@@ -6,9 +6,12 @@ import {
   axisLock,
   createBlock,
   createCustomFixture,
+  copyFixtureOperations,
   createOpening,
   createRoom,
   createWall,
+  splitArea,
+  splitFromClick,
   customFixtureOutline,
   displacedOutline,
   FOOTPRINT,
@@ -82,6 +85,51 @@ describe('canvas geometry', () => {
     expect(result?.displacement[0]).toBeCloseTo(1000.1)
     expect(result?.displacement[1]).toBe(0)
     expect(displacedOutline(fixture.outline, [1000, 500], selection)).toEqual([[101, -48], [103, -46]])
+  })
+
+  it('assigns catalog fixtures to L-shaped rooms only when their anchor is inside the outline', () => {
+    const lDrawing: Drawing = {
+      ...drawing,
+      rooms: [{
+        id: 'room_l', name: 'L room', min: [0, 0], max: [4000, 4000],
+        outline: [[0, 0], [4000, 0], [4000, 2000], [2000, 2000], [2000, 4000], [0, 4000]],
+      }],
+    }
+
+    expect(createBlock(sink, [1000, 3000], lDrawing)).toMatchObject({
+      entity: { room_id: 'room_l' },
+    })
+    const outsideRoom = createBlock(sink, [3000, 3000], lDrawing)
+    expect(outsideRoom).not.toHaveProperty('entity.room_id')
+  })
+
+  it('creates validated fixture copies with room assignments recalculated from destination', () => {
+    const operation = { action: 'update', entity_type: 'block', entity: drawing.blocks[0] } as const
+    const copies = copyFixtureOperations(operation, drawing, [[1000, 0], [2000, 0]])
+    expect(copies).toHaveLength(2)
+    expect(copies.map((copy) => copy.action === 'create' && copy.entity_type === 'block' ? copy.entity.position : null))
+      .toEqual([[2500, 1000], [3500, 1000]])
+    expect(copies.map((copy) => copy.action === 'create' && copy.entity_type === 'block' ? copy.entity.room_id : null))
+      .toEqual(['room_b', 'room_b'])
+    expect(new Set(copies.map((copy) => copy.action === 'create' ? copy.entity.id : '')).size).toBe(2)
+  })
+
+  it('copies custom fixtures while keeping their shape and reassigning the destination room', () => {
+    const operation = {
+      action: 'update',
+      entity_type: 'custom_fixture',
+      entity: {
+        id: 'counter', name: 'Counter', category: 'equipment' as const,
+        width_mm: 1000, depth_mm: 500, position: [500, 500] as [number, number],
+        rotation_deg: 0 as const, shape: 'rectangle' as const, room_id: 'room_a',
+      },
+    } as const
+    const [copy] = copyFixtureOperations(operation, drawing, [[2500, 0]])
+    expect(copy).toMatchObject({
+      action: 'create',
+      entity_type: 'custom_fixture',
+      entity: { name: 'Counter', shape: 'rectangle', position: [3000, 500], room_id: 'room_b' },
+    })
   })
 
   it('constrains doors and windows to their host wall, including reversed walls', () => {
@@ -345,5 +393,23 @@ describe('resize handles', () => {
   it('keeps catalog blocks at their catalog size', () => {
     expect(resizeHandles(plan(), { kind: 'block', id: 'anything' })).toEqual([])
     expect(() => resizeEntity(plan(), { kind: 'block', id: 'anything' }, 'x1', [0, 0])).toThrow(/fixed size/)
+  })
+})
+
+describe('room splitting', () => {
+  const drawing = {
+    rooms: [{ id: 'room_kitchen', name: 'KITCHEN', min: [200, 5600], max: [11800, 8800] }],
+  } as unknown as Drawing
+
+  it('takes the side nearest the click, as deep as the click, rounded and clamped', () => {
+    const east = splitFromClick(drawing, [11030, 7200])!
+    expect(east).toMatchObject({ side: 'east', size_mm: 800 })
+    expect(splitArea(east)).toEqual({ min: [11000, 5600], max: [11800, 8800] })
+    expect(splitFromClick(drawing, [6000, 8780])).toMatchObject({ side: 'north', size_mm: 300 })
+    expect(splitArea(splitFromClick(drawing, [6000, 5650])!)).toEqual({ min: [200, 5600], max: [11800, 5900] })
+  })
+
+  it('ignores clicks outside every room', () => {
+    expect(splitFromClick(drawing, [100, 100])).toBeNull()
   })
 })

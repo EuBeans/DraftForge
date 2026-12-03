@@ -1,6 +1,6 @@
 import type {
-  Block, CatalogBlock, CustomFixture, Door, Drawing, ManualOperation, Requirements, SelectableEntity, SelectionMap,
-  SvgPoint, Wall,
+  Block, CatalogBlock, CustomFixture, Door, Drawing, ManualOperation, Requirements, Room, RoomSide,
+  SelectableEntity, SelectionMap, SvgPoint, Wall,
 } from './api/types'
 
 type Point = [number, number]
@@ -53,10 +53,25 @@ export function clientToModel(
   return [(d * (x - e) - c * (y - f)) / determinant, (a * (y - f) - b * (x - e)) / determinant]
 }
 
-function roomAt(drawing: Drawing, [x, y]: Point): string | undefined {
-  return drawing.rooms.find((room) =>
-    x >= room.min[0] && x <= room.max[0] && y >= room.min[1] && y <= room.max[1],
-  )?.id
+function pointInRoom(room: Room, [x, y]: Point): boolean {
+  const outline = room.outline
+  if (!outline) {
+    return x >= room.min[0] && x <= room.max[0] && y >= room.min[1] && y <= room.max[1]
+  }
+  let inside = false
+  for (let index = 0, previous = outline.length - 1; index < outline.length; previous = index, index += 1) {
+    const [x1, y1] = outline[index]
+    const [x2, y2] = outline[previous]
+    const cross = (x - x1) * (y2 - y1) - (y - y1) * (x2 - x1)
+    if (Math.abs(cross) < 0.1 && x >= Math.min(x1, x2) && x <= Math.max(x1, x2) &&
+        y >= Math.min(y1, y2) && y <= Math.max(y1, y2)) return true
+    if ((y1 > y) !== (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1) + x1) inside = !inside
+  }
+  return inside
+}
+
+function roomAt(drawing: Drawing, point: Point): string | undefined {
+  return drawing.rooms.find((room) => pointInRoom(room, point))?.id
 }
 
 function positionedBlock(block: Block, position: Point, drawing: Drawing): Block {
@@ -78,6 +93,38 @@ export function createBlock(symbol: CatalogBlock, position: Point, drawing: Draw
       rotation_deg: 0,
     }, position, drawing),
   }
+}
+
+export function copyFixtureOperations(
+  operation: Extract<ManualOperation, { action: 'update'; entity_type: 'block' | 'custom_fixture' }>,
+  drawing: Drawing,
+  offsets: Point[],
+): ManualOperation[] {
+  return offsets.map(([dx, dy]) => {
+    const position: Point = [
+      tenth(operation.entity.position[0] + dx),
+      tenth(operation.entity.position[1] + dy),
+    ]
+    if (operation.entity_type === 'block') {
+      return {
+        action: 'create',
+        entity_type: 'block',
+        entity: positionedBlock({
+          ...operation.entity,
+          id: `fixture_${crypto.randomUUID().replaceAll('-', '')}`,
+        }, position, drawing),
+      }
+    }
+    const entity: CustomFixture = {
+      ...operation.entity,
+      id: `fixture_${crypto.randomUUID().replaceAll('-', '')}`,
+      position,
+    }
+    const room = roomAt(drawing, position)
+    if (room) entity.room_id = room
+    else delete entity.room_id
+    return { action: 'create', entity_type: 'custom_fixture', entity }
+  })
 }
 
 export function blockOutline(symbol: CatalogBlock, position: Point, selection: SelectionMap): SvgPoint[] {
@@ -150,7 +197,9 @@ function snapCandidates(drawing: Drawing): Point[] {
     }
   }
   for (const room of drawing.rooms) {
-    points.push(room.min, room.max, [room.min[0], room.max[1]], [room.max[0], room.min[1]])
+    points.push(...(room.outline ?? [
+      room.min, [room.max[0], room.min[1]], room.max, [room.min[0], room.max[1]],
+    ]))
   }
   for (const fixture of drawing.custom_fixtures) {
     const [x, y] = fixture.position
@@ -446,10 +495,48 @@ export function roomFromClick(drawing: Drawing, point: Point): { min: Point; max
     Object.assign(rect, options.reduce((a, b) => (area(b) > area(a) ? b : a)))
   }
   if (rect.x1 - rect.x0 < 300 || rect.y1 - rect.y0 < 300) throw new Error('That space is too small for a room.')
-  if (drawing.rooms.some((room) => x >= room.min[0] && x <= room.max[0] && y >= room.min[1] && y <= room.max[1])) {
+  if (drawing.rooms.some((room) => pointInRoom(room, [x, y]))) {
     throw new Error('That space is already a room. Use Inspect to rename it.')
   }
   return { min: [tenth(rect.x0), tenth(rect.y0)], max: [tenth(rect.x1), tenth(rect.y1)] }
+}
+
+export interface RoomSplit {
+  host: Room
+  side: RoomSide
+  size_mm: number
+}
+
+/**
+ * Clicking inside an existing room marks where a partition goes: the new room takes the
+ * side nearest the click, as deep as the click is from that side (rounded to 100 mm).
+ */
+export function splitFromClick(drawing: Drawing, point: Point): RoomSplit | null {
+  const [x, y] = point
+  const host = drawing.rooms.find((room) => pointInRoom(room, point))
+  if (!host) return null
+  if (host.outline) return null
+  const gaps: [RoomSide, number, number][] = [
+    ['west', x - host.min[0], host.max[0] - host.min[0]],
+    ['east', host.max[0] - x, host.max[0] - host.min[0]],
+    ['south', y - host.min[1], host.max[1] - host.min[1]],
+    ['north', host.max[1] - y, host.max[1] - host.min[1]],
+  ]
+  const [side, gap, span] = gaps.reduce((a, b) => (b[1] < a[1] ? b : a))
+  const largest = span - PARTITION_WALL_MM - MIN_ROOM_MM
+  if (largest < MIN_ROOM_MM) return null
+  const size = Math.min(largest, Math.max(MIN_ROOM_MM, Math.round(gap / 100) * 100))
+  return { host, side, size_mm: size }
+}
+
+/** The rectangle a split would give the new room. */
+export function splitArea({ host, side, size_mm: size }: RoomSplit): { min: Point; max: Point } {
+  const [x0, y0] = host.min
+  const [x1, y1] = host.max
+  if (side === 'north') return { min: [x0, y1 - size], max: [x1, y1] }
+  if (side === 'south') return { min: [x0, y0], max: [x1, y0 + size] }
+  if (side === 'east') return { min: [x1 - size, y0], max: [x1, y1] }
+  return { min: [x0, y0], max: [x0 + size, y1] }
 }
 
 /** A room plus a centred label annotation so the name prints on the drawing. */
@@ -651,6 +738,7 @@ export function resizeHandles(drawing: Drawing, selected: { kind: string; id: st
     }
     case 'room': {
       const room = find(drawing.rooms, selected.id, 'room')
+      if (room.outline) return []
       return rectHandles({ x0: room.min[0], y0: room.min[1], x1: room.max[0], y1: room.max[1] })
     }
     case 'door':

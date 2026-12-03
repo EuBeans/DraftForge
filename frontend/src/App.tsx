@@ -39,6 +39,7 @@ import {
   GlobeIcon,
   InfoCircledIcon,
   LockClosedIcon,
+  MagicWandIcon,
   MinusIcon,
   MixerHorizontalIcon,
   Pencil1Icon,
@@ -68,11 +69,14 @@ import {
   navigateHistory,
   planDraftPreviewUrl,
   readJsonFile,
+  setInferencePolicy,
 } from './api/client'
+import { displayUserText, rootRequest } from './promptDisplay'
 import type {
   AgentRun,
   CatalogBlock,
   CustomFixture,
+  Drawing,
   DrawingHistory,
   HistoryEntry,
   ManualOperation,
@@ -85,6 +89,8 @@ import type {
   SelectableEntity,
   SelectionMap,
   RevisionState,
+  RunIssue,
+  RunTraceStep,
   SvgPoint,
 } from './api/types'
 import {
@@ -100,15 +106,19 @@ import {
   formatMillimetres,
   hasCoordinateTransform,
   modelToSvg,
+  copyFixtureOperations,
   shellDrawing,
+  splitArea,
   type CustomFixtureDraft,
   type DrawnFixtureShape,
+  type RoomSplit,
 } from './canvasGeometry'
 import { ComponentPalette, PlacementControls } from './components/ComponentPalette'
 import { DrawingElementPanel } from './components/DrawingElementPanel'
 import { DrawingPreview, type HostedOpening, type InteractionMode } from './components/DrawingPreview'
 import { NamePopover } from './components/NamePopover'
 import { PlanRulesDialog } from './components/PlanRulesDialog'
+import { RoomSplitPopover } from './components/RoomSplitPopover'
 import { ToolRail, type ToolId } from './components/ToolRail'
 import { RailResizer } from './components/RailResizer'
 import { ToastRegion } from './components/Toasts'
@@ -705,6 +715,7 @@ function findInspectableOperation(
 interface InspectorFields {
   name: string
   text: string
+  outline: string
   startX: string
   startY: string
   endX: string
@@ -723,22 +734,31 @@ interface InspectorFields {
   rotation: string
   category: string
   roomId: string
+  lineStyle: string
+  hatch: string
+  arrayCount: string
+  arrayDx: string
+  arrayDy: string
 }
 
 function inspectorFields(operation: InspectableOperation): InspectorFields {
   const empty: InspectorFields = {
-    name: '', text: '', startX: '', startY: '', endX: '', endY: '',
+    name: '', text: '', outline: '', startX: '', startY: '', endX: '', endY: '',
     minX: '', minY: '', maxX: '', maxY: '', thickness: '',
     depth: '', offset: '', width: '', swing: 'left_in', x: '', y: '', rotation: '0',
-    category: 'furniture', roomId: '',
+    category: 'furniture', roomId: '', lineStyle: 'continuous', hatch: 'none',
+    arrayCount: '3', arrayDx: '1500', arrayDy: '0',
   }
   switch (operation.entity_type) {
     case 'wall':
       return { ...empty, startX: String(operation.entity.start[0]), startY: String(operation.entity.start[1]),
-        endX: String(operation.entity.end[0]), endY: String(operation.entity.end[1]), thickness: String(operation.entity.thickness_mm) }
+        endX: String(operation.entity.end[0]), endY: String(operation.entity.end[1]), thickness: String(operation.entity.thickness_mm),
+        lineStyle: operation.entity.line_style ?? 'continuous' }
     case 'room':
       return { ...empty, name: operation.entity.name, minX: String(operation.entity.min[0]), minY: String(operation.entity.min[1]),
-        maxX: String(operation.entity.max[0]), maxY: String(operation.entity.max[1]) }
+        maxX: String(operation.entity.max[0]), maxY: String(operation.entity.max[1]),
+        outline: operation.entity.outline?.map((point) => point.join(',')).join('; ') ?? '',
+        lineStyle: operation.entity.line_style ?? 'dashed', hatch: operation.entity.hatch ?? 'none' }
     case 'door':
       return { ...empty, offset: String(operation.entity.offset_mm), width: String(operation.entity.width_mm), swing: operation.entity.swing }
     case 'window':
@@ -784,20 +804,24 @@ function InspectorNumberField({
 
 function PropertyInspector({
   operation,
+  drawing,
   busy,
   disabled,
   serverError,
   side = 'right',
   onSave,
+  onTransform,
   onDelete,
   onClose,
 }: {
   operation: InspectableOperation
+  drawing: Drawing
   side?: 'left' | 'right'
   busy: boolean
   disabled: boolean
   serverError: string | null
   onSave: (operation: ManualOperation) => void
+  onTransform: (operations: ManualOperation[]) => void
   onDelete: (operation: ManualOperation) => void
   onClose: () => void
 }) {
@@ -816,11 +840,15 @@ function PropertyInspector({
       case 'wall': {
         const x1 = number('startX'); const y1 = number('startY')
         const x2 = number('endX'); const y2 = number('endY'); const thickness = number('thickness')
-        if (x1 === null || y1 === null || x2 === null || y2 === null || thickness === null) {
+        if (x1 === null || y1 === null || x2 === null || y2 === null || thickness === null ||
+            (fields.lineStyle !== 'continuous' && fields.lineStyle !== 'dashed')) {
           setError('Enter a valid number for every wall field.')
           return
         }
-        updated = { ...operation, entity: { ...operation.entity, start: [x1, y1], end: [x2, y2], thickness_mm: thickness } }
+        updated = { ...operation, entity: {
+          ...operation.entity, start: [x1, y1], end: [x2, y2], thickness_mm: thickness,
+          line_style: fields.lineStyle,
+        } }
         break
       }
       case 'room': {
@@ -830,7 +858,40 @@ function PropertyInspector({
           setError('Enter a room name and valid coordinates.')
           return
         }
-        updated = { ...operation, entity: { ...operation.entity, name: fields.name, min: [minX, minY], max: [maxX, maxY] } }
+        if (!['continuous', 'dashed'].includes(fields.lineStyle) ||
+            !['none', 'solid', 'diagonal'].includes(fields.hatch)) {
+          setError('Choose valid room line and fill styles.')
+          return
+        }
+        let outline: [number, number][] | undefined
+        try {
+          if (fields.outline.trim()) {
+            outline = fields.outline.split(';').map((pair) => {
+              const values = pair.split(',').map((coordinate) => coordinate.trim())
+              if (values.length !== 2 || values.some((coordinate) => !coordinate)) throw new Error()
+              const point = values.map(Number)
+              if (!point.every(Number.isFinite)) throw new Error()
+              return point as [number, number]
+            })
+          }
+        } catch {
+          setError('Enter room outline vertices as X,Y pairs separated by semicolons.')
+          return
+        }
+        const min: [number, number] = outline
+          ? [Math.min(...outline.map(([x]) => x)), Math.min(...outline.map(([, y]) => y))]
+          : [minX, minY]
+        const max: [number, number] = outline
+          ? [Math.max(...outline.map(([x]) => x)), Math.max(...outline.map(([, y]) => y))]
+          : [maxX, maxY]
+        const entity = {
+          ...operation.entity, name: fields.name, min, max,
+          line_style: fields.lineStyle as 'continuous' | 'dashed',
+          hatch: fields.hatch as 'none' | 'solid' | 'diagonal',
+        }
+        if (outline) entity.outline = outline
+        else delete entity.outline
+        updated = { ...operation, entity }
         break
       }
       case 'door': {
@@ -924,6 +985,24 @@ function PropertyInspector({
     onSave(updated)
   }
 
+  function transformFixtures(offsets: [number, number][]) {
+    if (operation.entity_type !== 'block' && operation.entity_type !== 'custom_fixture') return
+    onTransform(copyFixtureOperations(operation, drawing, offsets))
+  }
+
+  function arrayFixtures() {
+    const count = Number(fields.arrayCount)
+    const dx = Number(fields.arrayDx)
+    const dy = Number(fields.arrayDy)
+    if (!Number.isInteger(count) || count < 1 || count > 50 ||
+        !Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) {
+      setError('Choose 1–50 copies and a nonzero horizontal or vertical spacing.')
+      return
+    }
+    setError(null)
+    transformFixtures(Array.from({ length: count }, (_, index) => [(index + 1) * dx, (index + 1) * dy]))
+  }
+
   const field = (label: string, key: keyof InspectorFields) => (
     <label className="inspector-field">
       <Text size="1" color="gray">{label}</Text>
@@ -948,6 +1027,15 @@ function PropertyInspector({
             {field('Start X (mm)', 'startX')}{field('Start Y (mm)', 'startY')}
             {field('End X (mm)', 'endX')}{field('End Y (mm)', 'endY')}
             {field('Thickness (mm)', 'thickness')}
+            <label className="inspector-field"><Text size="1" color="gray">Line style</Text>
+              <Select.Root value={fields.lineStyle} onValueChange={(lineStyle) => setFields((current) => ({ ...current, lineStyle }))}>
+                <Select.Trigger aria-label="Wall line style" />
+                <Select.Content position="popper">
+                  <Select.Item value="continuous">Continuous</Select.Item>
+                  <Select.Item value="dashed">Dashed</Select.Item>
+                </Select.Content>
+              </Select.Root>
+            </label>
           </>
         )}
         {operation.entity_type === 'room' && (
@@ -957,6 +1045,28 @@ function PropertyInspector({
             </label>
             {field('Min X (mm)', 'minX')}{field('Min Y (mm)', 'minY')}
             {field('Max X (mm)', 'maxX')}{field('Max Y (mm)', 'maxY')}
+            <label className="inspector-field"><Text size="1" color="gray">Orthogonal outline vertices</Text>
+              <TextField.Root size="2" value={fields.outline} onChange={(event) => setFields((current) => ({ ...current, outline: event.currentTarget.value }))} aria-label="Room outline vertices" placeholder="X,Y; X,Y; X,Y" />
+            </label>
+            <label className="inspector-field"><Text size="1" color="gray">Boundary line style</Text>
+              <Select.Root value={fields.lineStyle} onValueChange={(lineStyle) => setFields((current) => ({ ...current, lineStyle }))}>
+                <Select.Trigger aria-label="Room line style" />
+                <Select.Content position="popper">
+                  <Select.Item value="continuous">Continuous</Select.Item>
+                  <Select.Item value="dashed">Dashed</Select.Item>
+                </Select.Content>
+              </Select.Root>
+            </label>
+            <label className="inspector-field"><Text size="1" color="gray">Room fill</Text>
+              <Select.Root value={fields.hatch} onValueChange={(hatch) => setFields((current) => ({ ...current, hatch }))}>
+                <Select.Trigger aria-label="Room fill" />
+                <Select.Content position="popper">
+                  <Select.Item value="none">None</Select.Item>
+                  <Select.Item value="solid">Solid</Select.Item>
+                  <Select.Item value="diagonal">Diagonal hatch</Select.Item>
+                </Select.Content>
+              </Select.Root>
+            </label>
           </>
         )}
         {(operation.entity_type === 'door' || operation.entity_type === 'window') && (
@@ -1042,6 +1152,42 @@ function PropertyInspector({
             {field('Start X (mm)', 'startX')}{field('Start Y (mm)', 'startY')}
             {field('End X (mm)', 'endX')}{field('End Y (mm)', 'endY')}
             {field('Offset (mm)', 'offset')}
+          </>
+        )}
+        {(operation.entity_type === 'block' || operation.entity_type === 'custom_fixture') && (
+          <>
+            <Text size="1" weight="medium">Duplicate and arrange</Text>
+            <Flex gap="2" wrap="wrap">
+              <Button type="button" size="1" variant="soft" disabled={busy || disabled}
+                onClick={() => transformFixtures([[1000, 0]])}>
+                Copy 1 m right
+              </Button>
+              <Button type="button" size="1" variant="soft" disabled={busy || disabled}
+                onClick={() => transformFixtures([[drawing.boundary.width_mm - 2 * operation.entity.position[0], 0]])}>
+                Mirror across vertical centerline
+              </Button>
+              <Button type="button" size="1" variant="soft" disabled={busy || disabled}
+                onClick={() => transformFixtures([[0, drawing.boundary.height_mm - 2 * operation.entity.position[1]]])}>
+                Mirror across horizontal centerline
+              </Button>
+            </Flex>
+            <Flex gap="2">
+              <label className="inspector-field"><Text size="1" color="gray">Copies</Text>
+                <InspectorNumberField label="Array copies" value={fields.arrayCount}
+                  onChange={(arrayCount) => setFields((current) => ({ ...current, arrayCount }))} />
+              </label>
+              <label className="inspector-field"><Text size="1" color="gray">Spacing X (mm)</Text>
+                <InspectorNumberField label="Array spacing X" value={fields.arrayDx}
+                  onChange={(arrayDx) => setFields((current) => ({ ...current, arrayDx }))} />
+              </label>
+              <label className="inspector-field"><Text size="1" color="gray">Spacing Y (mm)</Text>
+                <InspectorNumberField label="Array spacing Y" value={fields.arrayDy}
+                  onChange={(arrayDy) => setFields((current) => ({ ...current, arrayDy }))} />
+              </label>
+            </Flex>
+            <Button type="button" size="2" variant="soft" disabled={busy || disabled} onClick={arrayFixtures}>
+              Create linear array
+            </Button>
           </>
         )}
       </div>
@@ -1159,9 +1305,11 @@ function MessageList({ messages, entries }: { messages: ProjectMessage[]; entrie
         const { message, index } = item
         const isUser = message.role === 'user'
         const key = `${message.created_at}-${index}`
-        const { text, references } = isUser
+        const split = isUser
           ? splitReferencedMessage(message.content)
           : { text: humanizeIds(message.content, changeNames), references: [] }
+        const { references } = split
+        const { text, label } = isUser ? displayUserText(split.text) : { text: split.text, label: null }
         return (
           <li className={`message message--${isUser ? 'user' : 'assistant'}`} key={key}>
             {!isUser && (
@@ -1169,7 +1317,8 @@ function MessageList({ messages, entries }: { messages: ProjectMessage[]; entrie
             )}
             <div className="message__body">
               <span className="visually-hidden">{isUser ? 'You' : 'DraftForge'}: </span>
-              <p>{text}</p>
+              {label && <span className="message__label">{label}</span>}
+              <p title={label ? message.content : undefined}>{text}</p>
               {references.length > 0 && <ReferenceChips references={references} />}
             </div>
           </li>
@@ -1189,21 +1338,122 @@ function ThreadEvent({ text, createdAt }: { text: string; createdAt: string }) {
   )
 }
 
+const ANSWER_OPTION = 'answer_option'
+// Failures the AI cannot fix by editing the drawing.
+const NON_RESOLVABLE = new Set([
+  'cloud_policy_denied', 'provider_error', 'provider_unavailable', 'unsupported_capability', 'internal_error',
+])
+
+// Run limits and transient failures: retrying the same request is the useful action.
+const RETRYABLE = new Set([
+  'model_call_budget', 'tool_budget', 'operation_budget', 'run_timeout', 'provider_timeout', 'output_limit',
+  'export_failed',
+])
+
+function runPrompt(run: AgentRun, messages: ProjectMessage[]): string {
+  const sent = messages.find((message) => message.role === 'user' && message.run_id === run.id)?.content ?? ''
+  return rootRequest(sent)
+}
+
+/** A reply to the AI's question starts a new run, so it restates the request and the question. */
+function answerPrompt(run: AgentRun, messages: ProjectMessage[], answer: string): string {
+  const original = runPrompt(run, messages)
+  return `${original ? `${original}\n\n` : ''}You asked: ${run.summary ?? ''}\nMy answer: ${answer}`
+}
+
+function resolvePrompt(run: AgentRun, messages: ProjectMessage[], problems: RunIssue[]): string {
+  const original = runPrompt(run, messages)
+  const listed = problems.slice(0, 8).map((issue) => `- ${issue.message}`).join('\n')
+  return `${original ? `My last request was: "${original}". ` : ''}It failed with these problems:\n${listed}\n` +
+    'Resolve them: move, rotate, resize or remove things first. If a plan rule still blocks the ' +
+    'request, ask me which rule to change and give me options.'
+}
+
+function CustomAnswer({
+  disabled,
+  placeholder,
+  onSubmit,
+}: {
+  disabled: boolean
+  placeholder: string
+  onSubmit: (answer: string) => void
+}) {
+  const [value, setValue] = useState('')
+  const answer = value.trim()
+  return (
+    <form
+      className="run-card__answer"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!answer || disabled) return
+        onSubmit(answer)
+        setValue('')
+      }}
+    >
+      <input
+        className="run-card__answer-input"
+        aria-label="Your own answer"
+        placeholder={placeholder}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => setValue(event.target.value)}
+      />
+      <IconButton type="submit" size="1" variant="soft" aria-label="Send answer" disabled={disabled || !answer}>
+        <ArrowRightIcon aria-hidden="true" />
+      </IconButton>
+    </form>
+  )
+}
+
+function RunTrace({ steps }: { steps: RunTraceStep[] }) {
+  const modelCalls = steps.filter((step) => step.kind === 'model').length
+  const toolSteps = steps.filter((step) => step.kind === 'tool')
+  const failed = toolSteps.filter((step) => !step.ok).length
+  return (
+    <details className="run-trace">
+      <summary>
+        {modelCalls} model {modelCalls === 1 ? 'call' : 'calls'} · {toolSteps.length} tool{' '}
+        {toolSteps.length === 1 ? 'call' : 'calls'}
+        {failed > 0 && ` · ${failed} rejected`}
+      </summary>
+      <ol className="run-trace__list" aria-label="Agent steps">
+        {steps.map((step, index) => (
+          <li key={index} className="run-trace__step" data-kind={step.kind} data-ok={step.ok}>
+            <span className="run-trace__name">{step.kind === 'model' ? `model · ${step.name}` : step.name}</span>
+            {step.detail && <span className="run-trace__detail" title={step.detail}>{step.detail}</span>}
+          </li>
+        ))}
+      </ol>
+    </details>
+  )
+}
+
 function RunSummary({
   run,
   isActive,
   pollingError,
   messages,
+  canAct,
+  onSend,
+  onOpenRules,
 }: {
   run: AgentRun | null
   isActive: boolean
   pollingError: string | null
   messages: ProjectMessage[]
+  canAct: boolean
+  onSend: (prompt: string) => void
+  onOpenRules: () => void
 }) {
   if (!run) return null
 
+  const options = run.issues.filter((issue) => issue.code === ANSWER_OPTION)
   const errors = run.issues.filter((issue) => issue.severity === 'error')
-  const warnings = run.issues.filter((issue) => issue.severity !== 'error')
+  const warnings = run.issues.filter((issue) => issue.severity !== 'error' && issue.code !== ANSWER_OPTION)
+  const asking = run.status === 'needs_clarification' && !isActive
+  const stuck = !isActive && (run.status === 'failed' || run.status === 'unsupported' || run.status === 'timed_out')
+  const canRetry = stuck && run.issues.some((issue) => RETRYABLE.has(issue.code)) && runPrompt(run, messages) !== ''
+  const canResolve = stuck && !canRetry && !run.issues.some((issue) => NON_RESOLVABLE.has(issue.code))
   const summaryInThread = messages.some((message) => message.role !== 'user' && message.content === run.summary)
 
   return (
@@ -1212,6 +1462,8 @@ function RunSummary({
         <Badge color={STATUS_COLORS[run.status] ?? 'gray'} variant="soft" size="1">
           {statusLabel(run.status)}
         </Badge>
+        {asking && <span className="run-card__title">Pick an answer to continue</span>}
+        {stuck && <span className="run-card__title">No change was made</span>}
         <span className="run-card__model">
           {run.provider_id} · {run.model_id}
         </span>
@@ -1230,6 +1482,68 @@ function RunSummary({
           {errors.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.message}</li>)}
         </ul>
       )}
+      {asking && (
+        <>
+          {options.length > 0 && (
+            <div className="run-card__choices" role="group" aria-label="Answer the question">
+              {options.map((option, index) => (
+                <button
+                  key={`${option.message}-${index}`}
+                  type="button"
+                  className="run-choice"
+                  disabled={!canAct}
+                  onClick={() => onSend(answerPrompt(run, messages, option.message))}
+                >
+                  <span className="run-choice__index" aria-hidden="true">{index + 1}</span>
+                  <span className="run-choice__label">{option.message}</span>
+                  <ArrowRightIcon className="run-choice__go" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="run-card__footer">
+            <CustomAnswer
+              disabled={!canAct}
+              placeholder={options.length ? 'Or type your own answer…' : 'Type your answer…'}
+              onSubmit={(answer) => onSend(answerPrompt(run, messages, answer))}
+            />
+            <Button type="button" size="1" variant="ghost" color="gray" onClick={onOpenRules}>
+              <MixerHorizontalIcon aria-hidden="true" /> Plan rules…
+            </Button>
+          </div>
+        </>
+      )}
+      {stuck && (
+        <div className="run-card__footer" role="group" aria-label="Resolve the failure">
+          {canRetry && (
+            <Button
+              type="button"
+              size="1"
+              variant="soft"
+              disabled={!canAct}
+              onClick={() => onSend(runPrompt(run, messages))}
+            >
+              <ReloadIcon aria-hidden="true" /> Try again
+            </Button>
+          )}
+          {canResolve && (
+            <Button
+              type="button"
+              size="1"
+              variant="soft"
+              disabled={!canAct}
+              onClick={() => onSend(resolvePrompt(run, messages, errors.length ? errors : [
+                { code: 'summary', entity_ids: [], message: run.summary ?? 'No change was made.', severity: 'error' }]))}
+            >
+              <MagicWandIcon aria-hidden="true" /> Ask AI to resolve
+            </Button>
+          )}
+          <Button type="button" size="1" variant="soft" color="gray" onClick={onOpenRules}>
+            <MixerHorizontalIcon aria-hidden="true" /> Plan rules…
+          </Button>
+        </div>
+      )}
+      {!isActive && run.trace && run.trace.length > 0 && <RunTrace steps={run.trace} />}
       {warnings.length > 0 && (
         <details className="run-card__warnings">
           <summary>
@@ -1259,6 +1573,8 @@ function Workspace({
   const [run, setRun] = useState<AgentRun | null>(null)
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
   const [providerId, setProviderId] = useState('')
+  const [policySaving, setPolicySaving] = useState(false)
+  const [providersLoaded, setProvidersLoaded] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [references, setReferences] = useState<EntityReference[]>([])
   const [interactionMode, setInteractionMode] = useState<InteractionMode>('reference')
@@ -1276,9 +1592,13 @@ function Workspace({
   const [fixtureDraft, setFixtureDraft] = useState<DrawnFixtureShape | null>(null)
   const [roomDraft, setRoomDraft] = useState<{ min: [number, number]; max: [number, number] } | null>(null)
   const [noteDraft, setNoteDraft] = useState<[number, number] | null>(null)
+  const [splitDraft, setSplitDraft] = useState<RoomSplit | null>(null)
+  const [splitPreview, setSplitPreview] = useState<RoomSplit | null>(null)
   function clearDrafts() {
     setFixtureDraft(null)
     setRoomDraft(null)
+    setSplitDraft(null)
+    setSplitPreview(null)
     setNoteDraft(null)
   }
   const [drawingElementsOpen, setDrawingElementsOpen] = useState(false)
@@ -1364,8 +1684,25 @@ function Workspace({
       setProviderError(null)
     } catch (error) {
       setProviderError(messageFromError(error))
+    } finally {
+      setProvidersLoaded(true)
     }
   }, [])
+
+  // Provider health refreshes on its own: when the window regains focus and every 30 s while visible.
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') void refreshProviders()
+    }
+    const timer = window.setInterval(refreshIfVisible, 30_000)
+    window.addEventListener('focus', refreshIfVisible)
+    document.addEventListener('visibilitychange', refreshIfVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshIfVisible)
+      document.removeEventListener('visibilitychange', refreshIfVisible)
+    }
+  }, [refreshProviders])
 
   useEffect(() => {
     let cancelled = false
@@ -1391,6 +1728,9 @@ function Workspace({
       })
       .catch((error: unknown) => {
         if (!cancelled) setProviderError(messageFromError(error))
+      })
+      .finally(() => {
+        if (!cancelled) setProvidersLoaded(true)
       })
 
     return () => {
@@ -1513,8 +1853,9 @@ function Workspace({
 
   const activeSelection = selection?.revision_id === activeRevisionId ? selection : null
   let fixtureDraftGhost: SvgPoint[] | null = null
-  if (roomDraft && activeSelection && hasCoordinateTransform(activeSelection)) {
-    const { min, max } = roomDraft
+  const roomGhost = roomDraft ?? (splitDraft ? splitArea(splitPreview ?? splitDraft) : null)
+  if (roomGhost && activeSelection && hasCoordinateTransform(activeSelection)) {
+    const { min, max } = roomGhost
     fixtureDraftGhost = ([min, [max[0], min[1]], max, [min[0], max[1]]] as [number, number][])
       .map((point) => modelToSvg(point, activeSelection))
   }
@@ -1545,17 +1886,15 @@ function Workspace({
   )
   const selectedIds = useMemo(() => new Set(liveReferences.map((reference) => reference.id)), [liveReferences])
 
-  const availableProviders = useMemo(
-    () =>
-      providers.filter(
-        (provider) =>
-          project?.inference_policy === 'CLOUD_ALLOWED' || provider.deployment_class !== 'cloud',
-      ),
-    [providers, project?.inference_policy],
-  )
+  const cloudAllowed = project?.inference_policy === 'CLOUD_ALLOWED'
+  // Default to a provider this project may already use, preferring a healthy one.
   const selectedProvider =
-    availableProviders.find((provider) => provider.provider_id === providerId) ??
-    availableProviders[0]
+    providers.find((provider) => provider.provider_id === providerId) ??
+    providers.find((provider) =>
+      (cloudAllowed || provider.deployment_class !== 'cloud') && provider.health.available !== false) ??
+    providers.find((provider) => cloudAllowed || provider.deployment_class !== 'cloud') ??
+    providers[0]
+  const needsCloudConsent = Boolean(selectedProvider?.deployment_class === 'cloud' && !cloudAllowed)
   const historyIndex = history?.entries.findIndex((entry) => entry.id === activeRevisionId) ?? -1
   const historyReady = Boolean(history && history.current_id === activeRevisionId && historyIndex >= 0)
   const canNavigateHistory = Boolean(
@@ -1567,18 +1906,19 @@ function Workspace({
   const composerLocked =
     !selectedProvider ||
     selectedProvider.health.available === false ||
+    needsCloudConsent ||
     !historyReady ||
     projectLoading ||
     Boolean(activeRunId) ||
     sending ||
     manualSaving ||
     navigating
-  const canGenerate = Boolean(
+  const canRun = Boolean(
     project &&
       activeRevisionId &&
       selectedProvider &&
       selectedProvider.health.available !== false &&
-      prompt.trim() &&
+      !needsCloudConsent &&
       historyReady &&
       !activeRunId &&
       !projectLoading &&
@@ -1586,6 +1926,7 @@ function Workspace({
       !manualSaving &&
       !navigating,
   )
+  const canGenerate = canRun && Boolean(prompt.trim())
   const canEditRevision = Boolean(
     project && activeRevisionId && historyReady &&
       activeSelection && activeRevisionState && !draftPreviewIsActive &&
@@ -1968,22 +2309,32 @@ function Workspace({
     }
   }
 
-  async function submitPrompt(event: FormEvent<HTMLFormElement>) {
+  function submitPrompt(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!project || !selectedProvider || !prompt.trim() || !canGenerate || historyNavigationInFlight.current) return
+    const text = prompt.trim()
+    if (!text) return
+    // A typed reply to the AI's question keeps the question's context.
+    void sendPrompt(run?.status === 'needs_clarification' ? answerPrompt(run, messages, text) : text, true)
+  }
+
+  async function sendPrompt(text: string, fromComposer = false) {
+    if (!project || !selectedProvider || !text.trim() || !canRun || historyNavigationInFlight.current) return
 
     setSending(true)
     setComposerError(null)
     setPollingError(null)
     try {
       const newRun = await generate(project.id, {
-        prompt: prompt.trim(),
+        prompt: text.trim().slice(0, 4000),
         base_revision_id: activeRevisionId ?? '',
         provider_id: selectedProvider.provider_id,
-        ...(liveReferences.length > 0 ? { references: liveReferences.map((reference) => reference.id) } : {}),
+        ...(fromComposer && liveReferences.length > 0
+          ? { references: liveReferences.map((reference) => reference.id) } : {}),
       })
-      setPrompt('')
-      setReferences([])
+      if (fromComposer) {
+        setPrompt('')
+        setReferences([])
+      }
       setRun(newRun)
       setActiveRunId(newRun.id)
       const latestProject = await getProject(project.id)
@@ -2141,11 +2492,27 @@ function Workspace({
   const railLocked = !project || !activeRevisionId || !historyReady || !activeRevisionState ||
     draftPreviewIsActive || projectLoading || navigating || sending || manualSaving || Boolean(activeRunId)
   const railCanvasLocked = railLocked || !hasCoordinateTransform(activeSelection)
-  const providerNotice = !providerError && availableProviders.length === 0
-    ? providers.length > 0
-      ? 'Only cloud providers are configured, and this project is local-only. Manual edits on the plan still work.'
-      : 'No AI provider is configured. Manual edits on the plan still work.'
+  const providerNotice = providersLoaded && !providerError && providers.length === 0
+    ? 'No AI provider is configured. Manual edits on the plan still work.'
     : null
+  const changePolicy = async (policy: 'LOCAL_ONLY' | 'CLOUD_ALLOWED') => {
+    if (!project) return
+    setPolicySaving(true)
+    try {
+      await setInferencePolicy(project.id, policy)
+      if (policy === 'LOCAL_ONLY' && selectedProvider?.deployment_class === 'cloud') {
+        const local = providers.find((provider) => provider.deployment_class !== 'cloud')
+        setProviderId(local?.provider_id ?? '')
+      }
+      await loadWorkspace(project.id, { preserveZoom: true })
+      void refreshProviders()
+    } catch (error) {
+      notify(`Could not change the inference policy. ${messageFromError(error)}`, 'warning')
+    } finally {
+      setPolicySaving(false)
+    }
+  }
+  const policyLocked = policySaving || Boolean(activeRunId) || sending
 
   return (
     <div className="app-shell">
@@ -2281,13 +2648,45 @@ function Workspace({
                   isActive={Boolean(activeRunId)}
                   pollingError={pollingError}
                   messages={messages}
+                  canAct={canRun}
+                  onSend={(text) => void sendPrompt(text)}
+                  onOpenRules={openRules}
                 />
               </div>
               <form className="composer" ref={composerRef} onSubmit={submitPrompt}>
+                {needsCloudConsent && selectedProvider && (
+                  <p className="note" data-tone="warning">
+                    <GlobeIcon aria-hidden="true" />
+                    <span>
+                      This project is local-only. {selectedProvider.provider_id} is a cloud model: prompts and
+                      drawing data would leave this device.
+                    </span>
+                    <Button
+                      size="1"
+                      variant="soft"
+                      color="amber"
+                      type="button"
+                      onClick={() => void changePolicy('CLOUD_ALLOWED')}
+                      disabled={policyLocked}
+                    >
+                      Allow cloud for this project
+                    </Button>
+                  </p>
+                )}
                 {isCloud && (
                   <p className="note" data-tone="warning">
                     <GlobeIcon aria-hidden="true" />
                     <span>Cloud inference is authorized. Prompts and drawing data may leave this device.</span>
+                    <Button
+                      size="1"
+                      variant="soft"
+                      color="gray"
+                      type="button"
+                      onClick={() => void changePolicy('LOCAL_ONLY')}
+                      disabled={policyLocked}
+                    >
+                      Make local-only
+                    </Button>
                   </p>
                 )}
                 {providerNotice && (
@@ -2343,10 +2742,11 @@ function Workspace({
                     disabled={composerLocked}
                   />
                   <div className="composer__bar">
-                    {availableProviders.length > 0 && (
+                    {providers.length > 0 && (
                       <Select.Root
                         value={selectedProvider?.provider_id ?? ''}
                         onValueChange={setProviderId}
+                        onOpenChange={(open) => { if (open) void refreshProviders() }}
                         disabled={Boolean(activeRunId) || sending}
                       >
                         <Select.Trigger
@@ -2356,7 +2756,7 @@ function Workspace({
                           aria-label="Configured provider"
                         />
                         <Select.Content position="popper" sideOffset={6}>
-                          {availableProviders.map((provider) => (
+                          {providers.map((provider) => (
                             <Select.Item
                               value={provider.provider_id}
                               key={provider.provider_id}
@@ -2375,6 +2775,7 @@ function Workspace({
                                   aria-hidden="true"
                                 />
                                 {provider.provider_id} · {provider.model_id}
+                                {provider.deployment_class === 'cloud' ? ' · cloud' : ' · local'}
                                 {provider.health.available === false ? ' · unavailable' : ''}
                               </span>
                             </Select.Item>
@@ -2386,19 +2787,6 @@ function Workspace({
                       <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line
                     </span>
                     <span className="composer__actions">
-                      <Tooltip content="Refresh provider status">
-                        <IconButton
-                          variant="ghost"
-                          color="gray"
-                          size="1"
-                          type="button"
-                          onClick={() => void refreshProviders()}
-                          disabled={Boolean(activeRunId)}
-                          aria-label="Refresh provider status"
-                        >
-                          <ReloadIcon />
-                        </IconButton>
-                      </Tooltip>
                       <IconButton
                         type="submit"
                         size="2"
@@ -2550,6 +2938,11 @@ function Workspace({
                 setCanvasError(null)
                 setRoomDraft(area)
               }}
+              onSplitRoom={(split) => {
+                setCanvasError(null)
+                clearDrafts()
+                setSplitDraft(split)
+              }}
               onCreateOpening={createCanvasOpening}
               onPickNote={(position) => {
                 setCanvasError(null)
@@ -2679,6 +3072,28 @@ function Workspace({
               />
             )}
 
+            {splitDraft && project && activeRevisionId && !draftPreviewIsActive && (
+              <RoomSplitPopover
+                key={`${splitDraft.host.id}-${splitDraft.side}-${splitDraft.size_mm}`}
+                split={splitDraft}
+                projectId={project.id}
+                revisionId={activeRevisionId}
+                busy={manualSaving || !canvasEditable}
+                canAskAI={canRun}
+                onPreview={setSplitPreview}
+                onCommit={(operations) => void saveManualEdit(operations, 'canvas', interactionMode)}
+                onAskAI={(text) => {
+                  clearDrafts()
+                  void sendPrompt(text)
+                }}
+                onOpenRules={openRules}
+                onCancel={() => {
+                  clearDrafts()
+                  setCanvasError(null)
+                }}
+              />
+            )}
+
             {noteDraft && !draftPreviewIsActive && (
               <NamePopover
                 key={noteDraft.join(',')}
@@ -2731,15 +3146,17 @@ function Workspace({
 
             {hasPreview && <p className="stage-stamp">Preliminary · not for construction</p>}
 
-            {interactionMode === 'inspect' && inspectedOperation && !draftPreviewIsActive && (
+            {interactionMode === 'inspect' && inspectedOperation && activeRevisionState && !draftPreviewIsActive && (
               <PropertyInspector
                 key={`${activeRevisionId}:${inspectedOperation.entity_type}:${inspectedOperation.entity.id}`}
                 operation={inspectedOperation}
+                drawing={activeRevisionState.drawing}
                 side={inspectorSide}
                 busy={manualSaving}
                 disabled={!canEditRevision}
                 serverError={inspectorError}
                 onSave={(operation) => void saveManualEdit(operation)}
+                onTransform={(operations) => void saveManualEdit(operations)}
                 onDelete={(operation) => void saveManualEdit(operation)}
                 onClose={() => {
                   setInspectorError(null)

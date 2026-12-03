@@ -132,6 +132,10 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 1000000
+        },
+        "line_style": {
+          "enum": ["continuous", "dashed"],
+          "default": "continuous"
         }
       },
       "required": [
@@ -173,6 +177,29 @@
           },
           "minItems": 2,
           "maxItems": 2
+        },
+        "outline": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 100,
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -1000000,
+              "maximum": 1000000
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "line_style": {
+          "enum": ["continuous", "dashed"],
+          "default": "dashed"
+        },
+        "hatch": {
+          "enum": ["none", "solid", "diagonal"],
+          "default": "none"
         }
       },
       "required": [

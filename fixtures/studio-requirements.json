@@ -1,0 +1,8 @@
+{
+  "width_mm": 24000,
+  "height_mm": 15000,
+  "required_room_names": [],
+  "required_block_ids": [],
+  "required_door_ids": [],
+  "note": "Synthetic empty studio shell for agent evals. Not design or code requirements."
+}

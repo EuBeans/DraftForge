@@ -1,4 +1,4 @@
-"""Builds the single provider for a run from trusted server-side configuration."""
+"""Builds the provider for a run from trusted server-side configuration."""
 
 from collections.abc import Mapping
 
@@ -37,6 +37,33 @@ def load_provider_config(env: Mapping[str, str]) -> ProviderConfig:
         return ProviderConfig(provider="openai", model=model, deployment_class="cloud",
                               approved_endpoint=OPENAI_ENDPOINT)
     raise ValueError("AI_PROVIDER must be 'ollama', 'vllm', 'anthropic' or 'openai'")
+
+
+def configured_provider_ids(env: Mapping[str, str]) -> list[str]:
+    """AI_PROVIDERS lists every provider the user may pick (e.g. "vllm,openai"); AI_PROVIDER alone still works."""
+    raw = env.get("AI_PROVIDERS", "").strip() or env.get("AI_PROVIDER", "").strip()
+    ids: list[str] = []
+    for item in raw.split(","):
+        item = item.strip().lower()
+        if item and item not in ids:
+            ids.append(item)
+    return ids
+
+
+def load_provider_configs(env: Mapping[str, str]) -> list[ProviderConfig]:
+    """One config per configured provider. Each model comes from <PROVIDER>_MODEL, else AI_MODEL
+    for AI_PROVIDER (or for the only configured provider)."""
+    ids = configured_provider_ids(env)
+    primary = env.get("AI_PROVIDER", "").strip().lower()
+    configs = []
+    for provider_id in ids:
+        model = env.get(f"{provider_id.upper()}_MODEL", "").strip()
+        if not model and (provider_id == primary or len(ids) == 1):
+            model = env.get("AI_MODEL", "").strip()
+        if not model:
+            raise ValueError(f"Set {provider_id.upper()}_MODEL to the model for {provider_id}")
+        configs.append(load_provider_config({**env, "AI_PROVIDER": provider_id, "AI_MODEL": model}))
+    return configs
 
 
 def with_run_deadline(config: ProviderConfig, seconds: float) -> ProviderConfig:

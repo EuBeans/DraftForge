@@ -49,6 +49,7 @@ class RunRow(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     issues_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    trace_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
     updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
@@ -447,6 +448,26 @@ class Repository:
             ))
         return self.get_project(project_id)  # type: ignore[return-value]
 
+    def set_inference_policy(self, project_id: str, policy: str) -> dict[str, Any]:
+        with self.database.sessions.begin() as session:
+            project = session.get(ProjectRow, project_id)
+            if project is None:
+                raise LookupError("project_not_found")
+            if project.active_run_id is not None:
+                raise RuntimeError("run_active")
+            if project.inference_policy != policy:
+                project.inference_policy = policy
+                session.add(MessageRow(
+                    id=str(uuid4()), project_id=project_id, run_id=None, role="assistant",
+                    content=(
+                        "Cloud models allowed for this project: prompts and drawing data sent to a "
+                        "cloud model leave this device." if policy == "CLOUD_ALLOWED"
+                        else "Switched to local only: project data stays on this device."
+                    ),
+                    created_at=_now(),
+                ))
+        return self.get_project(project_id)  # type: ignore[return-value]
+
     def list_messages(self, project_id: str) -> list[dict[str, str | None]]:
         with self.database.sessions() as session:
             rows = session.scalars(
@@ -500,7 +521,7 @@ class Repository:
             session.add(RunRow(
                 id=run_id, project_id=project_id, base_revision_id=base_revision_id,
                 resulting_revision_id=None, provider_id=provider_id, model_id=model_id,
-                status="queued", summary="", issues_json="[]",
+                status="queued", summary="", issues_json="[]", trace_json="[]",
                 created_at=now, updated_at=now,
             ))
             session.flush()
@@ -539,6 +560,7 @@ class Repository:
         revision_id: str,
         drawing_json: str,
         requirements_json: str,
+        trace: list[dict[str, Any]] | None = None,
     ) -> None:
         now = _now()
         with self.database.sessions.begin() as session:
@@ -551,6 +573,7 @@ class Repository:
             run.status = status
             run.summary = summary
             run.issues_json = json.dumps(issues, separators=(",", ":"))
+            run.trace_json = json.dumps(trace or [], separators=(",", ":"))
             run.updated_at = now
             if status == "succeeded":
                 prompt = session.scalar(
@@ -590,6 +613,7 @@ class Repository:
                 "status": row.status,
                 "summary": row.summary,
                 "issues": json.loads(row.issues_json),
+                "trace": json.loads(row.trace_json or "[]"),
                 "created_at": row.created_at,
                 "updated_at": row.updated_at,
             }

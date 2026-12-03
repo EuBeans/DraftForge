@@ -1,3 +1,5 @@
+from ezdxf.enums import TextEntityAlignment
+
 from ..config import FIXTURES
 from ..domain.entities import Catalog, Symbol
 
@@ -20,6 +22,22 @@ def define_symbol(doc, spec: Symbol):
         for x in (-w / 4, w / 4):
             for y in (-h / 2, h / 4):
                 rectangle(block, x - w / 8, y, w / 4, h / 4)
+    elif spec.id == "stair_straight":
+        rectangle(block, -w / 2, -h / 2, w, h)
+        for index in range(1, 12):
+            y = -h / 2 + h * index / 12
+            block.add_line((-w / 2, y), (w / 2, y))
+        block.add_line((0, -h * 0.3), (0, h * 0.2))
+        block.add_line((0, h * 0.2), (-w * 0.1, h * 0.08))
+        block.add_line((0, h * 0.2), (w * 0.1, h * 0.08))
+        block.add_text("UP", dxfattribs={"height": w * 0.12}).set_placement(
+            (0, h * 0.34), align=TextEntityAlignment.MIDDLE_CENTER)
+    elif spec.id == "column_square":
+        rectangle(block, -w / 2, -h / 2, w, h)
+        block.add_line((-w / 2, -h / 2), (w / 2, h / 2))
+        block.add_line((-w / 2, h / 2), (w / 2, -h / 2))
+    elif spec.id == "column_round":
+        block.add_circle((0, 0), min(w, h) / 2)
     else:
         rectangle(block, -w / 2, -h / 2, w, h)
         if spec.id == "fridge":

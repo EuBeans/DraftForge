@@ -2,10 +2,11 @@ from itertools import combinations
 from math import dist
 
 from shapely.geometry import Point, box
+from shapely.ops import unary_union
 
 from ..domain.drawing import Drawing, Requirements
 from ..domain.entities import Model, Symbol, TYPES
-from ..geometry.spatial import TOL, custom_fixture_footprint, footprint, overlap
+from ..geometry.spatial import TOL, custom_fixture_footprint, footprint, overlap, room_footprint
 from ..geometry.walls import wall_pieces
 from .rules import requirement_issues
 
@@ -43,11 +44,33 @@ def _overshoot(inner, outer) -> str:
     return ", ".join(f"{_mm(amount)} mm past the {side}" for amount, side in sides if amount > TOL)
 
 
+def _move_hint(inner, outer, position, walls=None) -> str:
+    """Exact position that brings `inner`'s bounding box inside the wall-free part of `outer`."""
+    clear = outer.difference(walls) if walls is not None and not walls.is_empty else outer
+    if clear.is_empty:
+        return ""
+    x0, y0, x1, y1 = inner.bounds
+    u0, v0, u1, v1 = clear.bounds
+    if x1 - x0 > u1 - u0 + TOL or y1 - y0 > v1 - v0 + TOL:
+        return "; it is larger than that area in this rotation, so rotate, resize or move it elsewhere"
+    dx = max(u0 - x0, 0) - max(x1 - u1, 0)
+    dy = max(v0 - y0, 0) - max(y1 - v1, 0)
+    return f"; to fit, set position to [{_mm(position[0] + dx)}, {_mm(position[1] + dy)}]"
+
+
 def _penetration(a, b) -> str:
     x0, y0, x1, y1 = a.bounds
     u0, v0, u1, v1 = b.bounds
     return (f"{_mm(min(x1, u1) - max(x0, u0))} x {_mm(min(y1, v1) - max(y0, v0))} mm "
             f"at x {_mm(max(x0, u0))}..{_mm(min(x1, u1))}, y {_mm(max(y0, v0))}..{_mm(min(y1, v1))}")
+
+
+def _interior_overlap(a, b) -> bool:
+    intersection = a.intersection(b)
+    if intersection.is_empty:
+        return False
+    x0, y0, x1, y1 = intersection.bounds
+    return x1 - x0 > TOL and y1 - y0 > TOL
 
 
 def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
@@ -95,6 +118,27 @@ def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
             if min(a1, b1) - max(a0, b0) > TOL and overlap(a, b):
                 error("wall_overlap", f"Parallel wall bodies {aid} and {bid} overlap by "
                       f"{_penetration(a, b)}", aid, bid)
+        else:
+            for endpoint in (wa.start, wa.end):
+                gap = Point(endpoint).distance(b)
+                join_tolerance = (wa.thickness_mm + wb.thickness_mm) / 2
+                if TOL < gap < join_tolerance:
+                    error(
+                        "wall_junction",
+                        f"Wall endpoint {list(endpoint)} is {_mm(gap)} mm short of "
+                        f"perpendicular wall {bid}; extend it to meet the wall body",
+                        aid, bid,
+                    )
+            for endpoint in (wb.start, wb.end):
+                gap = Point(endpoint).distance(a)
+                join_tolerance = (wa.thickness_mm + wb.thickness_mm) / 2
+                if TOL < gap < join_tolerance:
+                    error(
+                        "wall_junction",
+                        f"Wall endpoint {list(endpoint)} is {_mm(gap)} mm short of "
+                        f"perpendicular wall {aid}; extend it to meet the wall body",
+                        bid, aid,
+                    )
 
     intervals = {}
     for opening in (*d.doors, *d.windows):
@@ -116,11 +160,11 @@ def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
                       opening.id, key)
         intervals[wall.id].append((opening.offset_mm, end, opening.id))
 
-    def check_overlap(key, shape, others, code):
+    def check_overlap(key, shape, others, code, hint=""):
         for other, rect in others:
-            if overlap(shape, rect):
+            if _interior_overlap(shape, rect):
                 error(code, f"{key} ({_extent(shape)}) overlaps {other} ({_extent(rect)}) by "
-                      f"{_penetration(shape, rect)}", key, other)
+                      f"{_penetration(shape, rect)}{hint}", key, other)
 
     checks = req.checks
     rooms = {}
@@ -129,7 +173,10 @@ def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
             error("room_size", f"Room min {list(room.min)} must be below and left of max "
                   f"{list(room.max)}", room.id)
             continue
-        shape = box(*room.min, *room.max)
+        shape = room_footprint(room)
+        if not shape.is_valid or shape.area <= TOL * TOL:
+            error("room_outline", "Room outline must be a simple, nonzero polygon", room.id)
+            continue
         if not bounds.covers(shape):
             error("room_bounds", f"Room spans {_extent(shape)}, {_overshoot(shape, outline)}", room.id)
         if checks.rooms_clear_of_walls:
@@ -140,6 +187,7 @@ def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
 
     blocks = []
     seats = 0
+    walls = unary_union([solid for _, solid in solids])
     for b in d.blocks:
         if b.block_id not in catalog:
             error("unknown_block", f"block_id {b.block_id} is not in the approved catalog; use one "
@@ -148,16 +196,20 @@ def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
         spec = catalog[b.block_id]
         shape = footprint(b, spec)
         if not bounds.covers(shape):
-            error("block_bounds", f"Footprint spans {_extent(shape)}, {_overshoot(shape, outline)}", b.id)
+            error("block_bounds", f"Footprint spans {_extent(shape)}, {_overshoot(shape, outline)}"
+                  f"{_move_hint(shape, outline, b.position, walls)}", b.id)
         if b.room_id and b.room_id not in rooms:
             error("block_room", f"Assigned room {b.room_id} does not exist", b.id, b.room_id)
         elif (checks.fixtures_inside_rooms and b.room_id
               and not rooms[b.room_id].buffer(TOL, join_style="mitre").covers(shape)):
             error("block_room", f"Footprint spans {_extent(shape)}, "
                   f"{_overshoot(shape, rooms[b.room_id])} of room {b.room_id} "
-                  f"({_extent(rooms[b.room_id])})", b.id, b.room_id)
+                  f"({_extent(rooms[b.room_id])})"
+                  f"{_move_hint(shape, rooms[b.room_id], b.position, walls)}", b.id, b.room_id)
         if checks.fixtures_clear_of_walls:
-            check_overlap(b.id, shape, solids, "block_wall")
+            room = rooms.get(b.room_id) if b.room_id else None
+            check_overlap(b.id, shape, solids, "block_wall",
+                          _move_hint(shape, room, b.position, walls) if room is not None else "")
         if checks.fixtures_clear_of_each_other:
             check_overlap(b.id, shape, blocks, "block_overlap")
         blocks.append((b.id, shape))
@@ -167,7 +219,8 @@ def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
         shape = custom_fixture_footprint(fixture)
         if not bounds.covers(shape):
             error("custom_fixture_bounds",
-                  f"Footprint spans {_extent(shape)}, {_overshoot(shape, outline)}", fixture.id)
+                  f"Footprint spans {_extent(shape)}, {_overshoot(shape, outline)}"
+                  f"{_move_hint(shape, outline, fixture.position, walls)}", fixture.id)
         if fixture.room_id and fixture.room_id not in rooms:
             error("custom_fixture_room",
                   f"Assigned room {fixture.room_id} does not exist", fixture.id, fixture.room_id)
@@ -175,9 +228,12 @@ def validate(d: Drawing, req: Requirements, catalog: dict[str, Symbol]) -> None:
               and not rooms[fixture.room_id].buffer(TOL, join_style="mitre").covers(shape)):
             error("custom_fixture_room", f"Footprint spans {_extent(shape)}, "
                   f"{_overshoot(shape, rooms[fixture.room_id])} of room {fixture.room_id} "
-                  f"({_extent(rooms[fixture.room_id])})", fixture.id, fixture.room_id)
+                  f"({_extent(rooms[fixture.room_id])})"
+                  f"{_move_hint(shape, rooms[fixture.room_id], fixture.position, walls)}", fixture.id, fixture.room_id)
         if checks.fixtures_clear_of_walls:
-            check_overlap(fixture.id, shape, solids, "custom_fixture_wall")
+            room = rooms.get(fixture.room_id) if fixture.room_id else None
+            check_overlap(fixture.id, shape, solids, "custom_fixture_wall",
+                          _move_hint(shape, room, fixture.position, walls) if room is not None else "")
         if checks.fixtures_clear_of_each_other:
             check_overlap(fixture.id, shape, blocks, "custom_fixture_overlap")
         blocks.append((fixture.id, shape))

@@ -83,6 +83,17 @@ export AI_PROVIDER=anthropic AI_MODEL=<verified-Claude-model-id> ANTHROPIC_API_K
 uv run --locked python -m app.cli provider-health --allow-cloud
 ```
 
+To offer several providers in the web chat box at once, list them in `AI_PROVIDERS`
+and give each its own model, for example
+`AI_PROVIDERS=vllm,openai VLLM_MODEL=qwen3.8-27b OPENAI_MODEL=gpt-4.1`
+(`AI_PROVIDER`/`AI_MODEL` alone still configure a single provider). CLI commands use
+the first entry of `AI_PROVIDERS` unless you pass `--provider <id>`. The chat box lists every configured provider with its local or
+cloud class and refreshes health automatically (on window focus, when the menu
+opens and every 30 s). Picking a cloud model on a local-only project locks the
+composer until you press **Allow cloud for this project**; **Make local-only**
+reverses it. Both changes are recorded in the project conversation, and the
+server still enforces the policy on every run.
+
 - [Ollama adapter](backend/app/llm/providers/ollama.py): native `/api/chat` with
   tools. The endpoint must be plain `http://` loopback without a path. Proxy environment
   variables are ignored and redirects are not followed. `:cloud`/`-cloud` tags
@@ -132,6 +143,27 @@ with `--tool-call-parser qwen3_coder --enable-auto-tool-choice`. Use
 `AI_PROVIDER=vllm AI_MODEL=qwen3.8-27b VLLM_BASE_URL=http://127.0.0.1:6006`. It passes
 `provider-health`, and live edits succeed (see [VERIFICATION.md](VERIFICATION.md)).
 
+### Testing the AI and its tool calls
+
+`eval` runs the scenario prompts in [fixtures/agent-evals.json](fixtures/agent-evals.json)
+through the real orchestrator and tool registry with the configured model. It then checks
+the run status, which tools were called, and the room and catalog-block counts in the
+published drawing. It does not assess the model's text. It prints each step of a failing run:
+model replies, tool calls with their arguments, rejected calls with the validation reason,
+and orchestrator decisions such as tool nudges. It exits non-zero if any case fails.
+
+```bash
+uv run --offline --locked python -m app.cli eval --provider vllm             # all cases
+uv run --offline --locked python -m app.cli eval --provider vllm --only studio-stair --verbose
+uv run --offline --locked python -m app.cli eval --provider vllm --report ../artifacts/eval.json
+```
+
+Model output varies between runs, so run the suite more than once before drawing a
+conclusion. Add a case by appending to `cases` with `input`/`requirements` fixture paths
+(relative to the scenario file), a `prompt`, and `expect` (`status`, `tools_called`, `rooms_min`,
+`blocks_min`, `max_model_calls`). The same step trace is stored with every web run and shown
+in the run card under "N model calls · M tool calls".
+
 Residual dependency notes: the Anthropic SDK installs `opentelemetry-api`
 (API only, no exporter). The SDK still honours `ANTHROPIC_CUSTOM_HEADERS` if
 set in the server environment. The OpenAI SDK still reads `OPENAI_ORG_ID`,
@@ -151,7 +183,8 @@ direnv allow .
 ```
 
 `.envrc` is Git-ignored; never commit or share your key. The example selects
-`gpt-4.1`; change `AI_MODEL` if your OpenAI account uses a different model.
+`gpt-4.1` alongside the local vLLM Qwen model; change `OPENAI_MODEL` if your
+OpenAI account uses a different model.
 After each edit to `.envrc`, run `direnv allow .` again. For automatic loading
 when entering the directory, configure the
 [direnv shell hook](https://direnv.net/docs/hook.html).
@@ -269,8 +302,10 @@ and optional geometry checks — fixtures may not overlap, stay clear of walls,
 stay inside their room; rooms may not overlap; rooms stay clear of walls (off
 by default, so partitions can be drawn inside a room). Wall axis/bounds,
 opening fit and duplicate-id checks always apply. Saving validates the current
-drawing against the new rules and adds an undoable step. The AI can change the
-same rules with its `update_plan_rules` tool, but only when explicitly asked.
+drawing against the new rules and adds an undoable step. The AI has the same
+abilities: it edits the same rules with `update_plan_rules` when a request
+implies it (and names every rule change in its reply), and otherwise asks a
+question with answer buttons when a rule blocks the request.
 Dimensions remain independent annotations with
 editable endpoints and offset. Door/window height is not modeled in this 2D
 plan. Every successful edit is validated and saved; this is not a freeform CAD
@@ -304,7 +339,9 @@ npm run lint
   Touching edges and intentional wall joins are allowed. Footprint dimensions,
   named rooms, required doors/fixtures and optional seat count are checked
   separately. The fixed-size synthetic catalog includes common home, office
-  and restaurant furniture/fixtures; it is not an unlimited object library.
+  and restaurant furniture/fixtures, including a schematic straight-run stair
+  symbol; it is not an unlimited object library. The stair's 1000 × 4400 mm
+  footprint does not model floor-to-floor rise or verify code compliance.
 - Wall outlines are split at openings. An `in` swing goes toward the left
   normal of the directed wall; `left` hinges at the start of the opening.
   Furniture/equipment are native block inserts, dimensions are measured from

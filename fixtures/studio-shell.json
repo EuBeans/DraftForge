@@ -1,0 +1,90 @@
+{
+  "schema_version": "1.0",
+  "units": "mm",
+  "boundary": {
+    "width_mm": 24000,
+    "height_mm": 15000
+  },
+  "walls": [
+    {
+      "id": "wall_s",
+      "start": [
+        100,
+        100
+      ],
+      "end": [
+        23900,
+        100
+      ],
+      "thickness_mm": 200
+    },
+    {
+      "id": "wall_e",
+      "start": [
+        23900,
+        100
+      ],
+      "end": [
+        23900,
+        14900
+      ],
+      "thickness_mm": 200
+    },
+    {
+      "id": "wall_n",
+      "start": [
+        23900,
+        14900
+      ],
+      "end": [
+        100,
+        14900
+      ],
+      "thickness_mm": 200
+    },
+    {
+      "id": "wall_w",
+      "start": [
+        100,
+        14900
+      ],
+      "end": [
+        100,
+        100
+      ],
+      "thickness_mm": 200
+    }
+  ],
+  "rooms": [],
+  "doors": [],
+  "windows": [],
+  "blocks": [],
+  "custom_fixtures": [],
+  "annotations": [],
+  "dimensions": [
+    {
+      "id": "dim_width",
+      "start": [
+        0,
+        0
+      ],
+      "end": [
+        24000,
+        0
+      ],
+      "offset_mm": -600
+    },
+    {
+      "id": "dim_depth",
+      "start": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        15000
+      ],
+      "offset_mm": 600
+    }
+  ]
+}

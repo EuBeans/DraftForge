@@ -18,9 +18,10 @@ from ..application.runs import execute_run
 from ..domain.drawing import Drawing, Requirements
 from ..domain.operations import Batch
 from ..llm.base import ProviderError
-from ..llm.factory import ProviderPolicyError, load_provider_config
+from ..llm.factory import ProviderPolicyError, load_provider_configs
 from ..validation.validator import Issue
 from .schemas import (
+    PolicyUpdate,
     ExportFormat,
     GenerateRequest,
     HistoryNavigateRequest,
@@ -29,6 +30,7 @@ from .schemas import (
     PlanDraftCreate,
     ProjectCreate,
     RestoreRequest,
+    RoomPlanRequest,
 )
 
 router = APIRouter()
@@ -191,6 +193,15 @@ def get_project(project_id: UUID, request: Request):
         "active_run": active_run,
         "messages": request.app.state.repository.list_messages(str(project_id)),
     }
+
+
+@router.post("/projects/{project_id}/inference-policy")
+def set_inference_policy(project_id: UUID, body: PolicyUpdate, request: Request):
+    try:
+        request.app.state.repository.set_inference_policy(str(project_id), body.inference_policy.value)
+    except (LookupError, RuntimeError) as exc:
+        raise _repository_problem(exc) from exc
+    return get_project(project_id, request)
 
 
 @router.post("/projects/{project_id}/generate", status_code=202)
@@ -418,6 +429,14 @@ def manual_edit(project_id: UUID, body: ManualEditRequest, request: Request):
         raise _repository_problem(exc) from exc
 
 
+@router.post("/projects/{project_id}/room-plan")
+def plan_room(project_id: UUID, body: RoomPlanRequest, request: Request):
+    """Dry-run the shared room planner; the client commits the operations through /edits."""
+    return request.app.state.projects.plan_room(
+        project_id=str(project_id), base_revision_id=body.base_revision_id, room=body.room,
+    )
+
+
 @router.get("/revisions/{revision_id}/preview")
 def preview(revision_id: UUID, request: Request):
     revision = request.app.state.repository.get_revision(str(revision_id))
@@ -477,13 +496,14 @@ def export(revision_id: UUID, request: Request, format: ExportFormat = Query(...
 
 @router.get("/providers")
 async def list_providers(request: Request):
-    if not os.environ.get("AI_PROVIDER"):
-        return {"providers": []}
     try:
-        config = load_provider_config(os.environ)
+        configs = load_provider_configs(os.environ)
     except ValueError as exc:
         raise ApplicationError(503, "provider_configuration", str(exc)) from exc
+    return {"providers": [await _provider_entry(request, config) for config in configs]}
 
+
+async def _provider_entry(request: Request, config) -> dict:
     entry = {
         "provider_id": config.provider,
         "model_id": config.model,
@@ -492,17 +512,18 @@ async def list_providers(request: Request):
         "health": {"available": None, "message": "Not checked."},
     }
     if config.deployment_class == "cloud":
+        # Listing never contacts a cloud provider; a run checks health once the project allows cloud.
         entry["health"] = {
             "available": None,
             "message": "Cloud health is not probed by listing; use requires an explicitly authorized project.",
         }
-        return {"providers": [entry]}
-
+        return entry
     try:
         provider = request.app.state.provider_factory(config.provider, InferencePolicy.LOCAL_ONLY)
         health = await provider.health_check()
     except (ProviderError, ValueError) as exc:
-        raise ApplicationError(503, "provider_health_failed", str(exc)) from exc
+        entry["health"] = {"available": False, "message": str(exc)}
+        return entry
     entry["health"] = health.model_dump(mode="json")
     entry["capabilities"] = provider.capabilities.model_dump(mode="json")
-    return {"providers": [entry]}
+    return entry

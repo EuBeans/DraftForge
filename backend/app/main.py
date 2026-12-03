@@ -16,7 +16,7 @@ from .api.security import LocalOnlyMiddleware
 from .application.errors import ApplicationError
 from .application.projects import ProjectService
 from .llm.base import LLMProvider
-from .llm.factory import build_provider, load_provider_config
+from .llm.factory import build_provider, load_provider_configs
 from .persistence.database import Database
 from .persistence.repository import Repository
 
@@ -24,9 +24,9 @@ ProviderFactory = Callable[[str, InferencePolicy], LLMProvider]
 
 
 def _configured_provider(provider_id: str, policy: InferencePolicy) -> LLMProvider:
-    config = load_provider_config(os.environ)
-    if config.provider != provider_id:
-        raise ValueError("Requested provider is not the configured server profile.")
+    config = next((c for c in load_provider_configs(os.environ) if c.provider == provider_id), None)
+    if config is None:
+        raise ValueError("Requested provider is not configured on this server.")
     return build_provider(config, policy, os.environ)
 
 

@@ -32,6 +32,23 @@ function point(form: FormData, x: string, y: string): Point {
   return [number(form, x), number(form, y)]
 }
 
+function outline(form: FormData): Point[] | undefined {
+  const raw = value(form, 'outline')
+  if (!raw) return undefined
+  const points = raw.split(';').map((pair) => {
+    const values = pair.split(',').map((coordinate) => coordinate.trim())
+    if (values.length !== 2 || values.some((coordinate) => !coordinate)) {
+      throw new Error('Enter outline vertices as X,Y pairs separated by semicolons.')
+    }
+    const parsed = values.map(Number)
+    if (parsed.some((coordinate) => !Number.isFinite(coordinate))) {
+      throw new Error('Room outline coordinates must be finite numbers.')
+    }
+    return parsed as Point
+  })
+  return points
+}
+
 export function DrawingElementPanel({
   drawing,
   busy,
@@ -97,19 +114,28 @@ export function DrawingElementPanel({
             },
           })
           break
-        case 'room':
+        case 'room': {
           if (!value(form, 'name')) throw new Error('Enter a room name.')
+          const vertices = outline(form)
+          const min: Point = vertices
+            ? [Math.min(...vertices.map(([x]) => x)), Math.min(...vertices.map(([, y]) => y))]
+            : point(form, 'min_x', 'min_y')
+          const max: Point = vertices
+            ? [Math.max(...vertices.map(([x]) => x)), Math.max(...vertices.map(([, y]) => y))]
+            : point(form, 'max_x', 'max_y')
           onCreate({
             action: 'create',
             entity_type: 'room',
             entity: {
               id: id(kind),
               name: value(form, 'name'),
-              min: point(form, 'min_x', 'min_y'),
-              max: point(form, 'max_x', 'max_y'),
+              min,
+              max,
+              ...(vertices ? { outline: vertices } : {}),
             },
           })
           break
+        }
         case 'door':
         case 'window': {
           const wallId = value(form, 'wall_id')
@@ -207,6 +233,11 @@ export function DrawingElementPanel({
         {nameField('Room name')}
         {coordinateFields('Minimum', 'min_x', 'min_y')}
         {coordinateFields('Maximum', 'max_x', 'max_y')}
+        <label className="drawing-element-panel__field">
+          <Text size="1" color="gray">Orthogonal outline vertices (optional)</Text>
+          <TextField.Root name="outline" placeholder="X,Y; X,Y; X,Y; …" disabled={busy} />
+        </label>
+        <Text size="1" color="gray">For L-shaped rooms, enter each corner clockwise or counterclockwise. Leave blank for a rectangle.</Text>
       </>
     )
     if (kind === 'door' || kind === 'window') return (

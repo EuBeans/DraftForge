@@ -11,7 +11,7 @@ from shapely.geometry import box
 from ..domain.drawing import Drawing
 from ..domain.entities import CustomFixture, Symbol
 from ..geometry.openings import door_geometry
-from ..geometry.spatial import custom_fixture_footprint
+from ..geometry.spatial import custom_fixture_footprint, room_footprint
 from ..geometry.walls import on_wall, wall_pieces
 from .exporter import render_preview
 
@@ -78,7 +78,7 @@ def model_outlines(d: Drawing, catalog: dict[str, Symbol]) -> list[dict]:
     walls = {w.id: w for w in d.walls}
     entities: list[dict] = []
     for room in d.rooms:
-        rect = box(*room.min, *room.max)
+        rect = room_footprint(room)
         entities.append({"id": room.id, "kind": "room", "label": room.name,
                          "outline": list(rect.exterior.coords)[:-1]})
     for wall in d.walls:
